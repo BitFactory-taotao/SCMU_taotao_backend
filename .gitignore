@@ -46,3 +46,6 @@ HELP.md
 .DS_Store
 Thumbs.db
 *.log
+
+# ---- 本地项目文档 ----
+/docs/
