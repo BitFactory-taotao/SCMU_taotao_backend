@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.bit.scmu_taotao.config.storage.S3StorageProperties;
 import com.bit.scmu_taotao.dto.upload.UploadImageResponse;
 import com.bit.scmu_taotao.entity.TGoodsImage;
+import com.bit.scmu_taotao.exception.ImageUploadException;
 import com.bit.scmu_taotao.service.TGoodsImageService;
 import com.bit.scmu_taotao.service.storage.ObjectStorageService;
 import com.bit.scmu_taotao.service.impl.upload.ImageUploadServiceImpl;
@@ -13,6 +14,12 @@ import com.bit.scmu_taotao.util.storage.ObjectKeyParser;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static com.bit.scmu_taotao.exception.ImageUploadException.Reason.INVALID_UPLOAD_REQUEST;
 
 @RestController
 @RequestMapping("/file")
@@ -24,7 +31,7 @@ public class FileUploadController {
     private final S3StorageProperties s3StorageProperties;
     private final TGoodsImageService tGoodsImageService;
 
-    @PostMapping("/upload/images")
+    @PostMapping(value = "/upload/images", params = "!uploadId")
     public Result uploadImages(@RequestParam("file") MultipartFile[] files) {
 
         String userId = UserContext.getUserId();
@@ -40,6 +47,35 @@ public class FileUploadController {
         java.util.Map<String, java.util.List<String>> resultMap = new java.util.HashMap<>();
         resultMap.put("imgUrls", imgUrls);
         return Result.ok("上传成功", resultMap);
+    }
+
+    @PostMapping(value = "/upload/images", params = "uploadId")
+    public Result uploadSingleImage(@RequestParam(value = "file", required = false) MultipartFile[] files,
+                                    @RequestParam("uploadId") String uploadId) {
+        String userId = UserContext.getUserId();
+        if (userId == null || userId.isBlank()) {
+            return Result.fail(401, "未登录或登录已过期");
+        }
+        if (files == null || files.length != 1) {
+            throw new ImageUploadException(INVALID_UPLOAD_REQUEST, "使用 uploadId 时必须提交一个 file");
+        }
+
+        UUID id = parseUploadId(uploadId);
+        UploadImageResponse response = imageUploadService.uploadImage(files[0], userId, id);
+        return Result.ok("上传成功", Map.of("imgUrls", List.of(response.getImageUrl()),
+                "uploadId", id.toString()));
+    }
+
+    private UUID parseUploadId(String uploadId) {
+        try {
+            UUID id = UUID.fromString(uploadId);
+            if (id.toString().equalsIgnoreCase(uploadId)) {
+                return id;
+            }
+        } catch (IllegalArgumentException ignored) {
+            // 统一返回 UUID 格式错误
+        }
+        throw new ImageUploadException(INVALID_UPLOAD_REQUEST, "uploadId 必须是标准 UUID");
     }
 
     @DeleteMapping("/delete/images")

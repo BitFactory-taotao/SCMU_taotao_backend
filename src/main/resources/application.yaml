@@ -58,6 +58,7 @@ storage:
     access-key: ${ALI_ACCESS_KEY}
     secret-key: ${ALI_SECRET_KEY}
     path-style-access: false
+    idempotent-upload-enabled: ${OSS_IDEMPOTENT_UPLOAD_ENABLED:false}
     max-file-size: 5MB
     allowed-types: [ jpg, jpeg, png, webp ]
   # 推荐系统配置(没用上）

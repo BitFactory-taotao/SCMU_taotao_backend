@@ -16,11 +16,18 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    @ExceptionHandler(ImageUploadException.class)
+    public Result handleImageUploadException(ImageUploadException e) {
+        return new Result(e.getReason().getCode(), e.getMessage(),
+                Map.of("errorCode", e.getReason().name()), null);
+    }
 
     @ExceptionHandler(StorageException.class)
     public Result handleStorageException(StorageException e) {

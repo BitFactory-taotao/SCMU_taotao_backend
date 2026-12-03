@@ -24,6 +24,10 @@ public final class ObjectKeyGenerator {
         );
     }
 
+    public static String forUploadId(String userId, UUID uploadId) {
+        return "user/%s/uploads/%s".formatted(userId, uploadId);
+    }
+
     public static String extractExt(String filename) {
         return extractExt(filename, "bin");
     }

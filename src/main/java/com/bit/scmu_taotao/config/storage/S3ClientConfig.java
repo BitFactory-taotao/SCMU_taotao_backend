@@ -5,6 +5,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.retry.RetryPolicy;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
@@ -27,6 +28,11 @@ public class S3ClientConfig {
                                         properties.getSecretKey()
                                 )
                         )
+                )
+                .overrideConfiguration(config -> config
+                        .apiCallAttemptTimeout(properties.getApiCallAttemptTimeout())
+                        .apiCallTimeout(properties.getApiCallTimeout())
+                        .retryPolicy(RetryPolicy.builder().numRetries(1).build())
                 )
                 .serviceConfiguration(
                         S3Configuration.builder()
