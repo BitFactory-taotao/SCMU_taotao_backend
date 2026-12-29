@@ -4,9 +4,11 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 @Data
-public class SearchRequestDTO {
+@EqualsAndHashCode(callSuper = true)
+public class SearchRequestDTO extends GoodsFilterRequestDTO {
     @NotBlank(message = "keyword不能为空")
     private String keyword;
 

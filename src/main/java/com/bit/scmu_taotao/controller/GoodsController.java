@@ -1,6 +1,7 @@
 package com.bit.scmu_taotao.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.bit.scmu_taotao.dto.goods.GoodsFilterRequestDTO;
 import com.bit.scmu_taotao.dto.goods.GoodsRequestDTO;
 import com.bit.scmu_taotao.dto.goods.GoodsResponseDTO;
 import com.bit.scmu_taotao.dto.goods.PublisherDTO;
@@ -34,16 +35,34 @@ public class GoodsController {
     private ChatSessionService chatSessionService;
     @Autowired
     private BrowseRecorder browseRecorder;
-    /**
-     * 首页Tab商品列表
-     * 支持tab参数，category作为兼容参数
-     */
+
+    @GetMapping("/categories")
+    public Result getGoodsCategories() {
+        return tGoodsService.getGoodsCategories();
+    }
+
+    /** 新筛选条件优先，未传时沿用原首页标签。 */
     @GetMapping
     public Result getHomeGoodsList(
             @RequestParam(required = false) String tab,
             @RequestParam(required = false) String category,
             @RequestParam(defaultValue = "1") Integer page,
-            @RequestParam(defaultValue = "10") Integer size) {
+            @RequestParam(defaultValue = "10") Integer size,
+            @Valid GoodsFilterRequestDTO filter, BindingResult bindingResult) {
+        if (bindingResult.hasErrors()) {
+            return Result.fail(400, "商品类型或分类参数非法");
+        }
+        if (filter.getType() == null && filter.getCategoryId() == null) {
+            return getHomeGoodsList(tab, category, page, size);
+        }
+        return tGoodsService.getFilteredGoods(filter, page, size, UserContext.getUserId());
+    }
+
+    /**
+     * 首页Tab商品列表
+     * 支持tab参数，category作为兼容参数
+     */
+    public Result getHomeGoodsList(String tab, String category, Integer page, Integer size) {
         String currentUserId = UserContext.getUserId();
         return tGoodsService.getHomeGoodsList(tab, category, page, size, currentUserId);
     }
@@ -61,7 +80,7 @@ public class GoodsController {
         }
 
         log.info("首页搜索请求：keyword={}, page={}, size={}", query.getKeyword(), query.getPage(), query.getSize());
-        return tGoodsService.searchHomeGoods(query.getKeyword(), query.getPage(), query.getSize());
+        return tGoodsService.searchHomeGoods(query);
     }
 
     @PostMapping

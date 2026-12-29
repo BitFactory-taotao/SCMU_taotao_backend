@@ -11,7 +11,10 @@ import com.bit.scmu_taotao.dto.recommend.RecommendGoodsDTO;
 import com.bit.scmu_taotao.dto.recommend.RecommendListResponseDTO;
 import com.bit.scmu_taotao.entity.*;
 import com.bit.scmu_taotao.config.storage.S3StorageProperties;
+import com.bit.scmu_taotao.dto.goods.GoodsCategoryResponseDTO;
+import com.bit.scmu_taotao.dto.goods.GoodsFilterRequestDTO;
 import com.bit.scmu_taotao.dto.goods.GoodsRequestDTO;
+import com.bit.scmu_taotao.dto.goods.SearchRequestDTO;
 import com.bit.scmu_taotao.mapper.ChatMessageMapper;
 import com.bit.scmu_taotao.service.storage.ObjectStorageService;
 import com.bit.scmu_taotao.util.storage.ObjectKeyParser;
@@ -107,6 +110,25 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
         return this.getById(goodsId);
     }
 
+    /** 首页和更多使用同一份分类，isShow 为 0 表示首页展示。 */
+    @Override
+    public Result getGoodsCategories() {
+        List<GoodsCategoryResponseDTO> categories = tGoodsCategoryService.list(
+                new LambdaQueryWrapper<TGoodsCategory>()
+                        .orderByAsc(TGoodsCategory::getSort)
+                        .orderByAsc(TGoodsCategory::getCategoryId))
+                .stream()
+                .map(c -> new GoodsCategoryResponseDTO(c.getCategoryId(), c.getCategoryName(),
+                        Integer.valueOf(0).equals(c.getIsShow())))
+                .toList();
+        return Result.ok("查询成功", categories);
+    }
+
+    @Override
+    public Result getFilteredGoods(GoodsFilterRequestDTO filter, Integer page, Integer size, String currentUserId) {
+        return queryGoods(filter, null, page, size, currentUserId);
+    }
+
     @Override
     public Result getHomeGoodsList(String tab, String category, Integer page, Integer size, String currentUserId) {
         String effectiveTab = normalizeTab(tab, category);
@@ -121,64 +143,52 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
             return buildRecommendResult(currentUserId, safePage, safeSize);
         }
 
-        return buildNormalTabResult(effectiveTab, safePage, safeSize, currentUserId);
+        if ("pre-order".equals(effectiveTab)) {
+            return buildGoodsPage(2, null, null, safePage, safeSize, currentUserId);
+        }
+        Integer categoryId = resolveCategoryIdByTab(effectiveTab);
+        if (categoryId == null) {
+            return Result.fail(400, "tab参数非法");
+        }
+        return buildGoodsPage(1, categoryId, null, safePage, safeSize, currentUserId);
     }
 
     @Override
     public Result searchHomeGoods(String keyword, Integer page, Integer size) {
+        SearchRequestDTO query = new SearchRequestDTO();
+        query.setKeyword(keyword);
+        query.setPage(page);
+        query.setSize(size);
+        return searchHomeGoods(query);
+    }
+
+    @Override
+    public Result searchHomeGoods(SearchRequestDTO query) {
+        String keyword = query.getKeyword() == null ? "" : query.getKeyword().trim();
+        if (keyword.isBlank()) {
+            return Result.fail(400, "keyword不能为空");
+        }
         try {
-            String trimmedKeyword = keyword == null ? "" : keyword.trim();
-            if (trimmedKeyword.isEmpty()) {
-                return Result.fail(400, "keyword不能为空");
-            }
-
-            int safePage = page == null || page < 1 ? 1 : page;
-            int safeSize = size == null || size < 1 ? 10 : Math.min(size, 50);
-            Set<String> blacklistedUserIds = getBlacklistedUserIds(UserContext.getUserId());
-
-            LambdaQueryWrapper<TGoods> queryWrapper = new LambdaQueryWrapper<>();
-            queryWrapper.eq(TGoods::getIsDelete, 0)
-                    .eq(TGoods::getGoodsStatus, 0)
-                    // 这里只搜索普通商品，不包含预售商品
-                    .eq(TGoods::getGoodsType, 1)
-                    .and(w -> w.like(TGoods::getGoodsName, trimmedKeyword)
-                            .or()
-                            .like(TGoods::getGoodsDesc, trimmedKeyword)
-                            .or()
-                            .like(TGoods::getGoodsNote, trimmedKeyword)
-                            .or()
-                            .like((TGoods::getUseScene), trimmedKeyword))
-                    .orderByDesc(TGoods::getCreateTime);
-
-            if (!blacklistedUserIds.isEmpty()) {
-                queryWrapper.notIn(TGoods::getUserId, blacklistedUserIds);
-            }
-
-            Page<TGoods> goodsPage = this.page(new Page<>(safePage, safeSize), queryWrapper);
-
-            List<Map<String, Object>> list = goodsPage.getRecords().stream().map(goods -> {
-                TUser publisher = tUserService.getById(goods.getUserId());
-                return GoodsListItemAssembler.buildGoodsRow(
-                        goods.getGoodsId(), goods.getGoodsName(),
-                        goods.getGoodsNote() == null ? "" : goods.getGoodsNote(),
-                        goods.getPrice(),
-                        getMainImage(goods.getGoodsId()),
-                        goods.getCreateTime() == null ? "" : goods.getCreateTime().format(DATE_TIME_FORMATTER),
-                        publisher == null ? "未知" : publisher.getUserName(),
-                        goods.getUserId());
-            }).collect(Collectors.toList());
-
-            Map<String, Object> data = new HashMap<>();
-            data.put("total", goodsPage.getTotal());
-            data.put("pages", goodsPage.getPages());
-            data.put("list", list);
-
-            log.info("首页搜索完成：keyword={}, page={}, size={}, total={}", trimmedKeyword, safePage, safeSize, goodsPage.getTotal());
-            return Result.ok("请求成功", data);
+            return queryGoods(query, keyword, query.getPage(), query.getSize(), UserContext.getUserId());
         } catch (Exception e) {
-            log.error("首页搜索失败：keyword={}, page={}, size={}", keyword, page, size, e);
+            log.error("首页搜索失败：keyword={}, page={}, size={}", keyword, query.getPage(), query.getSize(), e);
             return Result.fail(500, "首页搜索失败，请稍后重试");
         }
+    }
+
+    /** 列表和搜索共用频道、分类校验，未指定频道时查出售商品。 */
+    private Result queryGoods(GoodsFilterRequestDTO filter, String keyword, Integer page, Integer size, String userId) {
+        String type = filter.getType();
+        if (type != null && !"sell".equals(type) && !"buy".equals(type)) {
+            return Result.fail(400, "type参数非法");
+        }
+        Integer categoryId = filter.getCategoryId();
+        if (categoryId != null && (categoryId < 1 || tGoodsCategoryService.getById(categoryId) == null)) {
+            return Result.fail(400, "categoryId参数非法");
+        }
+        int safePage = page == null || page < 1 ? 1 : page;
+        int safeSize = size == null || size < 1 ? 10 : Math.min(size, 50);
+        return buildGoodsPage("buy".equals(type) ? 2 : 1, categoryId, keyword, safePage, safeSize, userId);
     }
 
     @Override
@@ -490,26 +500,23 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
         return Result.ok("请求成功", data);
     }
 
-    private Result buildNormalTabResult(String tab, int page, int size, String currentUserId) {
+    private Result buildGoodsPage(int goodsType, Integer categoryId, String keyword,
+                                  int page, int size, String currentUserId) {
         Set<String> blacklistedUserIds = getBlacklistedUserIds(currentUserId);
         LambdaQueryWrapper<TGoods> queryWrapper = new LambdaQueryWrapper<>();
         queryWrapper.eq(TGoods::getIsDelete, 0)
                 .eq(TGoods::getGoodsStatus, 0)
+                .eq(TGoods::getGoodsType, goodsType)
+                .eq(categoryId != null, TGoods::getCategoryId, categoryId)
                 .orderByDesc(TGoods::getCreateTime);
-
+        if (keyword != null) {
+            queryWrapper.and(w -> w.like(TGoods::getGoodsName, keyword)
+                    .or().like(TGoods::getGoodsDesc, keyword)
+                    .or().like(TGoods::getGoodsNote, keyword)
+                    .or().like(TGoods::getUseScene, keyword));
+        }
         if (!blacklistedUserIds.isEmpty()) {
             queryWrapper.notIn(TGoods::getUserId, blacklistedUserIds);
-        }
-
-        if ("pre-order".equals(tab)) {
-            queryWrapper.eq(TGoods::getGoodsType, 2);
-        } else {
-            queryWrapper.eq(TGoods::getGoodsType, 1);
-            Integer categoryId = resolveCategoryIdByTab(tab);
-            if (categoryId == null) {
-                return Result.fail(400, "tab参数非法");
-            }
-            queryWrapper.eq(TGoods::getCategoryId, categoryId);
         }
 
         Page<TGoods> goodsPage = this.page(new Page<>(page, size), queryWrapper);
@@ -531,6 +538,9 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
         data.put("pages", goodsPage.getPages());
         data.put("list", list);
 
+        if (keyword != null) {
+            log.info("首页搜索完成：keyword={}, page={}, size={}, total={}", keyword, page, size, goodsPage.getTotal());
+        }
         return Result.ok("请求成功", data);
     }
 

@@ -1,5 +1,7 @@
 package com.bit.scmu_taotao.service;
 
+import com.bit.scmu_taotao.dto.goods.GoodsFilterRequestDTO;
+import com.bit.scmu_taotao.dto.goods.SearchRequestDTO;
 import com.bit.scmu_taotao.entity.TGoods;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.bit.scmu_taotao.util.common.Result;
@@ -30,6 +32,12 @@ public interface TGoodsService extends IService<TGoods> {
      * @return 商品详情
      */
     TGoods getGoodsById(int goodsId);
+
+    Result getGoodsCategories();
+
+    Result getFilteredGoods(GoodsFilterRequestDTO filter, Integer page, Integer size, String currentUserId);
+
+    Result searchHomeGoods(SearchRequestDTO query);
 
     /**
      * 首页Tab商品列表

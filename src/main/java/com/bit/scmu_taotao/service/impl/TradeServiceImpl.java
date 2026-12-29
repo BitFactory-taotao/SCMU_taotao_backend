@@ -58,6 +58,9 @@ public class TradeServiceImpl implements TradeService {
             if (goods == null || Integer.valueOf(1).equals(goods.getIsDelete())) {
                 return Result.fail(404, "商品不存在");
             }
+            if (!Integer.valueOf(1).equals(goods.getGoodsType())) {
+                return Result.fail(400, "求购商品仅支持联系发布者");
+            }
             if (!Integer.valueOf(GOODS_STATUS_ONLINE).equals(goods.getGoodsStatus())) {
                 return Result.fail(400, "商品当前不可交易");
             }
@@ -189,6 +192,9 @@ public class TradeServiceImpl implements TradeService {
             }
             if (!sellerId.equals(goods.getUserId())) {
                 return Result.fail(403, "无权确认该交易");
+            }
+            if (!Integer.valueOf(1).equals(goods.getGoodsType())) {
+                return Result.fail(400, "求购商品仅支持联系发布者");
             }
             if (!Integer.valueOf(GOODS_STATUS_ONLINE).equals(goods.getGoodsStatus())) {
                 return Result.fail(400, "商品当前不可交易");

@@ -12,11 +12,16 @@ import com.bit.scmu_taotao.service.TUserService;
 import com.bit.scmu_taotao.util.TokenUtil;
 import com.bit.scmu_taotao.util.common.Result;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.http.MediaType;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -35,6 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
@@ -236,6 +243,106 @@ class HomeModuleIntegrationTest {
 
         assertEquals(400, result.getCode());
         assertTrue(result.getMsg().contains("tab参数非法"));
+    }
+
+    @Test
+    @Transactional
+    @DisplayName("匿名和登录获取相同的完整分类，按权重和 ID 排序，首页标记不影响发布")
+    void categoriesAndPublish() throws Exception {
+        Integer first = ensureCategory("常用" + uniqueToken);
+        Integer second = ensureCategory("更多" + uniqueToken);
+        Integer priority = ensureCategory("优先" + uniqueToken);
+        tGoodsCategoryService.lambdaUpdate().eq(TGoodsCategory::getCategoryId, second)
+                .set(TGoodsCategory::getIsShow, 1).update();
+        tGoodsCategoryService.lambdaUpdate().eq(TGoodsCategory::getCategoryId, priority)
+                .set(TGoodsCategory::getSort, 0).update();
+
+        String prefix = "/api/v1/campus-taotao";
+        byte[] body = mockMvc.perform(get(prefix + "/goods/categories").servletPath(prefix))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsByteArray();
+        JsonNode categories = objectMapper.readTree(body).get("data");
+        assertEquals(categories, objectMapper.valueToTree(callApi("/goods/categories", Map.of()).getData()));
+        List<JsonNode> own = categories.findValues("categoryId");
+        List<Integer> ids = own.stream().map(JsonNode::asInt).toList();
+        assertTrue(ids.containsAll(List.of(first, second, priority)));
+        assertTrue(ids.indexOf(priority) < ids.indexOf(first));
+        assertTrue(ids.indexOf(first) < ids.indexOf(second));
+        assertTrue(categories.get(ids.indexOf(first)).get("showOnHome").booleanValue());
+        JsonNode more = categories.get(ids.indexOf(second));
+        assertEquals(3, more.size());
+        assertEquals(objectMapper.valueToTree(false), more.get("showOnHome"));
+        assertEquals("更多" + uniqueToken, more.get("categoryName").asText());
+
+        Map<String, Object> request = Map.of("name", "分类发布" + uniqueToken, "price", 10,
+                "type", "sell", "category", more.get("categoryName").asText(), "exchangeAddr", "教学楼");
+        byte[] published = mockMvc.perform(post("/goods").header("Authorization", authToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsBytes(request)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsByteArray();
+        long id = objectMapper.readTree(published).at("/data/goodsId").asLong();
+        assertEquals(second, tGoodsService.getById(id).getCategoryId());
+        mockMvc.perform(get("/goods/draft")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @Transactional
+    @DisplayName("分类优先于旧标签，默认出售，悬赏列表和搜索均排除下架、软删除和黑名单商品")
+    void filterGoodsByChannelAndCategory() throws Exception {
+        Integer category = ensureCategory("筛选" + uniqueToken);
+        String id = category.toString();
+        Long sell = createGoods(testUserId, category, "出售" + uniqueToken, "", "", 1);
+        Long buy = createGoods(testUserId, category, "求购", "", uniqueToken, 2);
+        Long blocked = createGoods(blockedUserId, category, "屏蔽" + uniqueToken, "", "", 2);
+        Long offline = createGoods(testUserId, category, "下架" + uniqueToken, "", "", 2);
+        Long deleted = createGoods(testUserId, category, "删除" + uniqueToken, "", "", 2);
+        tGoodsService.lambdaUpdate().eq(TGoods::getGoodsId, offline).set(TGoods::getGoodsStatus, 2).update();
+        tGoodsService.lambdaUpdate().eq(TGoods::getGoodsId, deleted).set(TGoods::getIsDelete, 1).update();
+
+        assertSingleGoods("/goods", Map.of("categoryId", id, "tab", "pre-order", "size", "80"), sell);
+        assertSingleGoods("/goods", Map.of("categoryId", id, "type", "buy", "category", "unknown"), buy);
+        assertSingleGoods("/goods/search", Map.of("categoryId", id, "keyword", uniqueToken), sell);
+        assertSingleGoods("/goods/search", Map.of("type", "buy", "categoryId", id,
+                "keyword", " " + uniqueToken + " "), buy);
+        mockMvc.perform(get("/goods/search").param("type", "buy").param("categoryId", id)
+                        .param("keyword", uniqueToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.list[*].id", org.hamcrest.Matchers.containsInAnyOrder(
+                        buy.intValue(), blocked.intValue())));
+        Map<String, Object> empty = assertOkAndGetData(callApi("/goods/search",
+                Map.of("keyword", "无结果" + uniqueToken, "categoryId", id)));
+        assertEquals(0, asLong(empty.get("total")));
+        assertEquals(0, asLong(empty.get("pages")));
+        assertTrue(getList(empty).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"type=rent", "categoryId=0", "categoryId=-1", "categoryId=abc",
+            "categoryId=2147483648"})
+    @DisplayName("列表和搜索均拒绝非法频道或分类")
+    void rejectInvalidFilters(String query) throws Exception {
+        for (String path : List.of("/goods?", "/goods/search?keyword=book&")) {
+            mockMvc.perform(get(path + query)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(400));
+        }
+    }
+
+    @Test
+    @DisplayName("不存在的分类和越界搜索分页返回业务 400")
+    void rejectMissingCategoryAndInvalidPagination() throws Exception {
+        String missing = String.valueOf(Integer.MAX_VALUE);
+        assertEquals(400, callApi("/goods", Map.of("categoryId", missing)).getCode());
+        assertEquals(400, callApi("/goods/search", Map.of("categoryId", missing, "keyword", uniqueToken)).getCode());
+        assertEquals(400, callApi("/goods/search", Map.of("page", "0", "keyword", uniqueToken)).getCode());
+        assertEquals(400, callApi("/goods/search", Map.of("size", "51", "keyword", uniqueToken)).getCode());
+    }
+
+    private void assertSingleGoods(String path, Map<String, String> params, Long expectedId) throws Exception {
+        Map<String, Object> data = assertOkAndGetData(callApi(path, params));
+        assertEquals(1, asLong(data.get("total")));
+        assertEquals(1, asLong(data.get("pages")));
+        assertEquals(1, getList(data).size());
+        assertEquals(expectedId.longValue(), asLong(getList(data).get(0).get("id")));
     }
 
     private Integer ensureCategory(String categoryName) {

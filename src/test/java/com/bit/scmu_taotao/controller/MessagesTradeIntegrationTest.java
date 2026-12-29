@@ -33,6 +33,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
@@ -190,6 +191,40 @@ class MessagesTradeIntegrationTest {
         Result result = callTradeConfirm(goodsId, buyerId, sellerToken, true);
         assertEquals(400, result.getCode());
         assertEquals("交易确认失败：请求已超时失效或买家已撤回意向", result.getMsg());
+    }
+
+    @Test
+    @DisplayName("求购帖允许联系发布者，但不能创建购买意向")
+    void contactOnlyForBuyGoods() throws Exception {
+        changeToBuyGoods();
+        mockMvc.perform(post("/messages/goods/{goodsId}/contact", goodsId)
+                        .header("Authorization", "Bearer " + buyerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.chatId").isNumber())
+                .andExpect(jsonPath("$.data.sellerId").value(sellerId));
+        assertEquals(400, callTrade(goodsId, true).getCode());
+        assertFalse(Boolean.TRUE.equals(redisService.isExist("trade:req:" + goodsId + ":" + buyerId)));
+        assertNoSale();
+    }
+
+    @Test
+    @DisplayName("出售帖发起意向后改成求购帖，卖家不能再确认成交")
+    void cannotConfirmAfterTypeChange() throws Exception {
+        assertEquals(200, callTrade(goodsId, true).getCode());
+        changeToBuyGoods();
+        assertEquals(400, callTradeConfirm(goodsId, buyerId, sellerToken, true).getCode());
+        assertNoSale();
+    }
+
+    private void changeToBuyGoods() {
+        assertTrue(tGoodsService.lambdaUpdate().eq(TGoods::getGoodsId, goodsId)
+                .set(TGoods::getGoodsType, 2).update());
+    }
+
+    private void assertNoSale() {
+        assertEquals(0, tGoodsService.getById(goodsId).getGoodsStatus());
+        assertEquals(0, tTradeService.count(new LambdaQueryWrapper<TTrade>().eq(TTrade::getGoodsId, goodsId)));
     }
 
     private Result callTrade(Long gid, boolean withToken) throws Exception {

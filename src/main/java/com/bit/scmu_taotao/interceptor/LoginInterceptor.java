@@ -47,7 +47,7 @@ public class LoginInterceptor implements HandlerInterceptor {
         }
 
         // 公共 GET：可匿名；若带 token 且有效则注入 UserContext
-        if (isPublicGet(method, path)) {
+        if (isPublicGet(method, path, request.getPathInfo())) {
             trySetUserContextFromToken(token,path);
             return true;
         }
@@ -62,15 +62,16 @@ public class LoginInterceptor implements HandlerInterceptor {
         return false;
     }
 
-    private boolean isPublicGet(String method, String path) {
+    private boolean isPublicGet(String method, String path, String pathInfo) {
         if (!"GET".equalsIgnoreCase(method)) {
             return false;
         }
         if (path.contains("/ws")) {
             return true;
         }
-        // 公共 GET 路由：/goods, /goods/search, /goods/{goodsId}, /user/{userId}/home
+        // 公共 GET 路由：商品列表、分类、搜索、详情和用户主页
         return path.endsWith("/goods")
+                || "/goods/categories".equals(pathInfo == null ? path : pathInfo)
                 || path.endsWith("/goods/search")
                 || path.matches(".*/goods/\\d+")
                 || path.matches(".*/user/[^/]+/home");
