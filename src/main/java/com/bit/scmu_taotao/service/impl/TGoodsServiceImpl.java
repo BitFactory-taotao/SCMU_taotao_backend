@@ -25,6 +25,7 @@ import com.bit.scmu_taotao.service.impl.TGoodsCategoryServiceImpl;
 import com.bit.scmu_taotao.mapper.TGoodsMapper;
 import com.bit.scmu_taotao.util.UserContext;
 import com.bit.scmu_taotao.util.common.GoodsListItemAssembler;
+import com.bit.scmu_taotao.util.common.KeyDescription;
 import com.bit.scmu_taotao.util.common.Result;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -241,6 +242,7 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
 
             GoodsAuditDetailDTO detail = new GoodsAuditDetailDTO();
             detail.setId(goods.getGoodsId());
+            detail.setGoodsStatus(KeyDescription.STATUS_INT_TO_STR.get(goods.getGoodsStatus()));
             detail.setName(goods.getGoodsName());
             detail.setDesc(goods.getGoodsDesc());
             detail.setPrice(goods.getPrice());

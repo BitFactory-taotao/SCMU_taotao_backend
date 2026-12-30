@@ -2,7 +2,8 @@
 -- 下列查询列出已有冲突。先核对会话消息、交易关联及评价附图，不自动删除或覆盖历史记录。
 SELECT LEAST(user1_id, user2_id) AS user_low, GREATEST(user1_id, user2_id) AS user_high,
        COUNT(*) AS copies, MIN(chat_id) AS first_chat_id
-FROM chat_session GROUP BY user_low, user_high HAVING COUNT(*) > 1;
+FROM chat_session
+GROUP BY LEAST(user1_id, user2_id), GREATEST(user1_id, user2_id) HAVING COUNT(*) > 1;
 
 SELECT trade_id, COUNT(*) AS copies, MIN(eval_id) AS first_eval_id
 FROM t_evaluate WHERE is_delete = 0 GROUP BY trade_id HAVING COUNT(*) > 1;

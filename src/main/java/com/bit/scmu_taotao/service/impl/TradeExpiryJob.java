@@ -20,16 +20,21 @@ public class TradeExpiryJob {
     @Autowired
     private TradeService tradeService;
 
+    // 分批轮转。失败记录下一轮重试，避免异常数据长期挡住后续申请。
+    private long lastId;
+
     /** 每次最多处理 100 条，每笔申请独立提交并在锁内复核。 */
     @Scheduled(fixedDelay = 60000, initialDelay = 60000)
     public void expireBatch() {
-        for (TTrade trade : trades.selectList(new LambdaQueryWrapper<TTrade>()
+        var batch = trades.selectList(new LambdaQueryWrapper<TTrade>()
                 .select(TTrade::getTradeId)
                 .eq(TTrade::getTradeStatus, TradeStatus.PENDING)
                 .eq(TTrade::getIsDelete, 0)
                 .le(TTrade::getExpireTime, LocalDateTime.now())
-                .orderByAsc(TTrade::getExpireTime).orderByAsc(TTrade::getTradeId)
-                .last("LIMIT 100"))) {
+                .gt(TTrade::getTradeId, lastId).orderByAsc(TTrade::getTradeId)
+                .last("LIMIT 100"));
+        lastId = batch.size() < 100 ? 0 : batch.get(batch.size() - 1).getTradeId();
+        for (TTrade trade : batch) {
             try {
                 tradeService.expireRequest(trade.getTradeId());
             } catch (RuntimeException e) {

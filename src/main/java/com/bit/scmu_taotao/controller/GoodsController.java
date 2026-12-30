@@ -3,6 +3,7 @@ package com.bit.scmu_taotao.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.bit.scmu_taotao.dto.goods.GoodsRequestDTO;
 import com.bit.scmu_taotao.dto.goods.GoodsResponseDTO;
+import com.bit.scmu_taotao.util.common.KeyDescription;
 import com.bit.scmu_taotao.dto.goods.HomeGoodsRequestDTO;
 import com.bit.scmu_taotao.dto.goods.PublisherDTO;
 import com.bit.scmu_taotao.dto.goods.SearchRequestDTO;
@@ -25,6 +26,8 @@ public class GoodsController {
 
     @Autowired
     private TGoodsService tGoodsService;
+    @Autowired
+    private TradeService tradeService;
     @Autowired
     private TUserService tUserService;
     @Autowired
@@ -96,6 +99,9 @@ public class GoodsController {
     public Result getGoods(@PathVariable("goodsId") @Min(1) int goodsId) {
         // 1. 获取商品基本信息
         TGoods goods = tGoodsService.getGoodsById(goodsId);
+        if (goods == null || Integer.valueOf(1).equals(goods.getIsDelete())) {
+            return Result.fail(404, "商品不存在");
+        }
 
         // 异步埋点：记录浏览 + 更新点击量（防刷机制内置）
         String currentUserId = UserContext.getUserId();
@@ -106,6 +112,8 @@ public class GoodsController {
         // 2. 构建响应DTO
         GoodsResponseDTO data = new GoodsResponseDTO();
         data.setId(goods.getGoodsId());
+        data.setGoodsStatus(KeyDescription.STATUS_INT_TO_STR.get(goods.getGoodsStatus()));
+        data.setActiveTradeId(tradeService.activeTradeId(goods.getGoodsId(), currentUserId));
         data.setName(goods.getGoodsName());
         data.setDesc(goods.getGoodsDesc());
         data.setPrice(goods.getPrice());

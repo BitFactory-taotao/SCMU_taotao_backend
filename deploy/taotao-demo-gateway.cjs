@@ -10,7 +10,8 @@ const demoPath = '/demo' + apiPath;
 
 const studentRoutes = {
   GET: [
-    /^\/(?:goods|goods\/search|goods\/draft|messages|feedback|userInfo)$/,
+    /^\/trade\/[1-9]\d*$/,
+    /^\/(?:trade|goods|goods\/categories|goods\/search|goods\/draft|messages|feedback|userInfo)$/,
     /^\/goods\/[1-9]\d*(?:\/trade)?$/,
     /^\/goods\/draft\/[A-Za-z0-9_-]+$/,
     /^\/messages\/[1-9]\d*$/,
@@ -20,11 +21,11 @@ const studentRoutes = {
     /^\/ws\/messages\/\d{3}\/[A-Za-z0-9_-]+\/(?:websocket|eventsource|htmlfile|jsonp)$/,
   ],
   POST: [
-    /^\/(?:login|logout|goods|goods\/draft|feedback|evaluate\/trade)$/,
+    /^\/(?:login|logout|trade|goods|goods\/draft|feedback|evaluate\/trade)$/,
     /^\/goods\/[1-9]\d*\/favorite$/,
-    /^\/messages\/[1-9]\d*(?:\/media|\/trade)?$/,
+    /^\/messages\/[1-9]\d*(?:\/media)?$/,
     /^\/messages\/goods\/[1-9]\d*\/contact$/,
-    /^\/trade\/(?:reject|confirm)\/[1-9]\d*\/[A-Za-z0-9_-]+$/,
+    /^\/trade\/[1-9]\d*\/(?:withdraw|reject|accept|complete|cancel)$/,
     /^\/user\/[A-Za-z0-9_-]+\/(?:blacklist|report)$/,
     /^\/ws\/messages\/\d{3}\/[A-Za-z0-9_-]+\/(?:xhr|xhr_streaming|xhr_send|jsonp_send)$/,
   ],
@@ -36,7 +37,6 @@ const studentRoutes = {
   DELETE: [
     /^\/goods\/[1-9]\d*\/favorite$/,
     /^\/goods\/draft\/[A-Za-z0-9_-]+$/,
-    /^\/trade\/request\/[1-9]\d*$/,
     /^\/user\/goods\/[1-9]\d*$/,
     /^\/user\/[A-Za-z0-9_-]+\/blacklist$/,
   ],

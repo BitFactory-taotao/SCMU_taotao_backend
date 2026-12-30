@@ -13,6 +13,7 @@ import java.util.List;
 public class GoodsAuditDetailDTO {
 
     private Long id;
+    private String goodsStatus;
     private String name;
     private String desc;
     private BigDecimal price;

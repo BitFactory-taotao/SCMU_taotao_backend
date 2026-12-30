@@ -30,6 +30,12 @@ public interface TradeService {
         }
     }
 
+    Result listTrades(String userId, String tab, int page, int size);
+
+    Result tradeDetail(String userId, Long tradeId);
+
+    Long activeTradeId(Long goodsId, String userId);
+
     Result initiateTrade(Long goodsId, String applicantId);
 
     Result changeTrade(Long tradeId, Action action, String userId);

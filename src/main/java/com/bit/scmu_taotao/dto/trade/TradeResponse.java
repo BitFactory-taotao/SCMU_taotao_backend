@@ -14,7 +14,7 @@ import java.util.Locale;
 import static com.bit.scmu_taotao.entity.TradeStatus.*;
 
 public record TradeResponse(
-        Long tradeId, Long goodsId, String type, String buyerId, String sellerId, String role, String tradeStatus,
+        Long tradeId, Long goodsId, String type, String buyerId, String sellerId, String role, String counterpartName, String tradeStatus,
         String goodsName, String goodsRemark, String goodsImage, BigDecimal tradePrice, String tradePlace,
         Long chatId, List<String> availableActions,
         @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime createTime,
@@ -25,7 +25,7 @@ public record TradeResponse(
         @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime cancelTime,
         String cancelType, String cancelReason) {
 
-    public static TradeResponse from(TTrade trade, String userId, boolean evaluated) {
+    public static TradeResponse from(TTrade trade, String userId, boolean evaluated, String counterpartName) {
         boolean buyer = userId.equals(trade.getBuyerId());
         TradeStatus status = trade.getTradeStatus();
         if (!buyer && !userId.equals(trade.getSellerId())) {
@@ -46,7 +46,7 @@ public record TradeResponse(
             }
         }
         return new TradeResponse(trade.getTradeId(), trade.getGoodsId(), trade.type(), trade.getBuyerId(), trade.getSellerId(),
-                buyer ? "buyer" : "seller", status.name().toLowerCase(Locale.ROOT),
+                buyer ? "buyer" : "seller", counterpartName, status.name().toLowerCase(Locale.ROOT),
                 trade.getGoodsNameSnapshot(), trade.getGoodsNoteSnapshot(), trade.getGoodsImageSnapshot(),
                 trade.getTradePrice(), trade.getTradePlace(), trade.getChatId(), actions,
                 trade.getCreateTime(), trade.getUpdateTime(), status == PENDING ? trade.getExpireTime() : null,

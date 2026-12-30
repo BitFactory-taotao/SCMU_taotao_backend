@@ -17,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
@@ -70,6 +71,9 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             for (ChatMessage message : resultPage.getRecords()) {
                 Map<String, Object> item = new HashMap<>();
                 item.put("id", message.getMsgId());
+                if (message.getTradeId() != null) {
+                    item.put("tradeId", message.getTradeId());
+                }
                 item.put("content", message.getMsgContent());
                 item.put("contentType", message.getContentType());
                 item.put("mediaUrl", message.getMediaUrl());
@@ -165,7 +169,7 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             chatMessage.setReceiveId(actualReceiverId);
             chatMessage.setMsgType(2);
             chatMessage.setContentType(normalizedContentType);
-            chatMessage.setMsgContent(request.getContent());
+            chatMessage.setMsgContent(Objects.requireNonNullElse(request.getContent(), ""));
             chatMessage.setMediaUrl(request.getMediaUrl());
             chatMessage.setMediaName(request.getMediaName());
             chatMessage.setMediaSize(request.getMediaSize());
@@ -173,21 +177,7 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             chatMessage.setIsRead(0);
             chatMessage.setIsDelete(0);
 
-            boolean saved = this.save(chatMessage);
-            if (!saved) {
-                throw new RuntimeException("保存媒体消息失败");
-            }
-
-            if (updateSession) {
-                ChatSession updateChatSession = new ChatSession();
-                updateChatSession.setChatId(chatId);
-                updateChatSession.setLastMsg(buildSessionPreview(normalizedContentType, request.getContent()));
-                updateChatSession.setLastTime(new Date());
-                int sessionUpdateRows = chatSessionMapper.updateById(updateChatSession);
-                if (sessionUpdateRows <= 0) {
-                    throw new RuntimeException("更新会话失败");
-                }
-            }
+            saveMessage(chatMessage, updateSession);
 
             StompChatMessageDTO messageDTO = new StompChatMessageDTO();
             messageDTO.setId(chatMessage.getMsgId());
@@ -223,6 +213,7 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             data.put("sendTime", messageDTO.getSendTime().format(TIME_FORMATTER));
             return Result.ok("发送成功", data);
         } catch (Exception e) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             log.error("发送媒体消息失败: chatId={}, senderId={}", chatId, senderId, e);
             return Result.fail(500, "发送媒体消息失败");
         }
@@ -257,21 +248,7 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             chatMessage.setMsgContent(content);
             chatMessage.setIsRead(0);
             chatMessage.setIsDelete(0);
-            boolean saved = this.save(chatMessage);
-            if (!saved) {
-                throw new RuntimeException("保存消息失败");
-            }
-
-            if (updateSession) {
-                ChatSession updateChatSession = new ChatSession();
-                updateChatSession.setChatId(chatId);
-                updateChatSession.setLastMsg(content);
-                updateChatSession.setLastTime(new Date());
-                int sessionUpdateRows = chatSessionMapper.updateById(updateChatSession);
-                if (sessionUpdateRows <= 0) {
-                    throw new RuntimeException("更新会话失败");
-                }
-            }
+            saveMessage(chatMessage, updateSession);
 
             StompChatMessageDTO messageDTO = new StompChatMessageDTO();
             messageDTO.setId(chatMessage.getMsgId());
@@ -302,8 +279,25 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             data.put("sendTime", messageDTO.getSendTime().format(TIME_FORMATTER));
             return Result.ok("发送成功", data);
         } catch (Exception e) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             log.error("发送消息失败: chatId={}, senderId={}", chatId, senderId, e);
             return Result.fail(500, "发送消息失败");
+        }
+    }
+
+    /** 先更新会话取得行锁，避免并发插入消息后同时升级外键共享锁。STOMP 沿用原摘要。 */
+    private void saveMessage(ChatMessage message, boolean updateSession) {
+        if (updateSession) {
+            ChatSession session = new ChatSession();
+            session.setChatId(message.getChatId());
+            session.setLastMsg(buildSessionPreview(message.getContentType(), message.getMsgContent()));
+            session.setLastTime(new Date());
+            if (chatSessionMapper.updateById(session) != 1) {
+                throw new IllegalStateException("更新会话失败");
+            }
+        }
+        if (!save(message)) {
+            throw new IllegalStateException("保存消息失败");
         }
     }
 

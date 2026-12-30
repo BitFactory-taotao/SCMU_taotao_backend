@@ -20,6 +20,18 @@ public class TradeController {
     @Autowired
     private TradeService tradeService;
 
+    @GetMapping
+    public Result list(@RequestParam(defaultValue = "all") String tab,
+                       @RequestParam(defaultValue = "1") @Min(1) int page,
+                       @RequestParam(defaultValue = "10") @Min(1) int size) {
+        return tradeService.listTrades(UserContext.getUserId(), tab, page, Math.min(size, 50));
+    }
+
+    @GetMapping("/{tradeId}")
+    public Result detail(@PathVariable @Min(1) Long tradeId) {
+        return tradeService.tradeDetail(UserContext.getUserId(), tradeId);
+    }
+
     @PostMapping
     public Result initiateTrade(@Valid @RequestBody TradeRequest request) {
         return tradeService.initiateTrade(request.goodsId(), UserContext.getUserId());
@@ -51,8 +63,8 @@ public class TradeController {
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    public Result invalidTradeId() {
-        return Result.fail(400, "交易 ID 必须为正整数");
+    public Result invalidNumber() {
+        return Result.fail(400, "交易 ID 和分页参数必须为正整数");
     }
 
     @ExceptionHandler(OptimisticLockingFailureException.class)

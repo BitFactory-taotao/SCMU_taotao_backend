@@ -1,7 +1,6 @@
 package com.bit.scmu_taotao.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.bit.scmu_taotao.dto.trade.TradeResponse;
 import com.bit.scmu_taotao.entity.ChatMessage;
 import com.bit.scmu_taotao.entity.ChatSession;
 import com.bit.scmu_taotao.entity.TEvaluate;
@@ -18,6 +17,15 @@ import com.bit.scmu_taotao.service.TUserService;
 import com.bit.scmu_taotao.service.impl.TGoodsCategoryServiceImpl;
 import com.bit.scmu_taotao.service.impl.TTradeServiceImpl;
 import com.bit.scmu_taotao.service.impl.TradeExpiryJob;
+import com.bit.scmu_taotao.service.impl.TradeIntentMigration;
+import com.bit.scmu_taotao.service.impl.RecommendationServiceImpl;
+import com.bit.scmu_taotao.service.RedisService;
+import com.bit.scmu_taotao.mapper.TGoodsMapper;
+import com.bit.scmu_taotao.mapper.UserGoodsBrowseMapper;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import com.bit.scmu_taotao.util.TokenUtil;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -107,6 +115,10 @@ class MessagesTradeIntegrationTest {
     @Autowired private TEvaluateMapper evaluations;
     @Autowired private TradeExpiryJob expiryJob;
 
+    @Autowired private TradeIntentMigration migration;
+    @Autowired private RedisTemplate<String, Object> redis;
+    @Autowired private TGoodsMapper goodsMapper;
+
     @AfterEach
     void tearDown() {
         List<String> participants = List.of(buyerId, sellerId, otherId);
@@ -123,6 +135,180 @@ class MessagesTradeIntegrationTest {
             tokenUtil.invalidateToken(token);
         }
         tUserService.removeByIds(participants);
+    }
+
+    private JsonNode read(String path, String token) throws Exception {
+        var request = get(path);
+        if (token != null) {
+            request.header("Authorization", token);
+        }
+        return objectMapper.readTree(mockMvc.perform(request).andReturn().getResponse().getContentAsByteArray());
+    }
+
+    @Test
+    void contactAloneCreatesNoTradeAndOldMessagesNeedNoTradeId() throws Exception {
+        long chat = read("/goods/" + goodsId + "/trade", buyerToken).get("data").get("chatId").asLong();
+        mockMvc.perform(post("/messages/goods/{id}/contact", goodsId).header("Authorization", buyerToken))
+                .andExpect(jsonPath("$.data.chatId").value(chat));
+        JsonNode history = read("/messages/" + chat, buyerToken).get("data").get("list");
+        assertFalse(history.isEmpty());
+        history.forEach(item -> assertFalse(item.has("tradeId")));
+        assertEquals(0, read("/trade", buyerToken).get("data").get("total").asInt());
+    }
+
+    @Test
+    void historicalSaleNeedsNoChatAndSharesListWithNewSellRole() throws Exception {
+        TTrade history = new TTrade();
+        history.setTradeStatus(TradeStatus.COMPLETED);
+        history.setGoodsId(goodsId);
+        history.setGoodsTypeSnapshot(1);
+        history.setGoodsNameSnapshot("旧成交");
+        history.setBuyerId(buyerId);
+        history.setSellerId(sellerId);
+        LocalDateTime completedAt = LocalDateTime.now().minusYears(1).withNano(0);
+        history.setCreateTime(completedAt.minusHours(1));
+        history.setUpdateTime(completedAt);
+        history.setTradeTime(completedAt);
+        history.setTradePrice(BigDecimal.TEN);
+        history.setIsDelete(0);
+        assertTrue(tTradeService.save(history));
+        JsonNode old = read("/trade/" + history.getTradeId(), buyerToken).get("data");
+        assertEquals("completed", old.get("tradeStatus").asText());
+        assertFalse(old.has("chatId"));
+        assertEquals("sell", old.get("type").asText());
+        assertEquals(List.of("detail", "evaluate"), actions(old));
+        assertTrue(tGoodsService.lambdaUpdate().eq(TGoods::getGoodsId, goodsId)
+                .set(TGoods::getUserId, buyerId).update());
+        apply(otherToken);
+        JsonNode records = read("/trade?size=100", buyerToken).at("/data/list");
+        assertEquals(2, records.size());
+        assertEquals("seller", records.get(0).get("role").asText());
+        assertEquals("buyer", records.get(1).get("role").asText());
+    }
+
+    @Test
+    void tradeCenterIsPrivateAndPagedByStatus() throws Exception {
+        mockMvc.perform(get("/trade")).andExpect(status().isUnauthorized());
+        for (String query : List.of("?tab=completed", "?size=0", "?page=-1", "?size=oops", "/0")) {
+            assertEquals(400, read("/trade" + query, buyerToken).path("code").asInt(), query);
+        }
+        assertEquals(404, read("/trade/" + Long.MAX_VALUE, buyerToken).path("code").asInt());
+        JsonNode first = apply(buyerToken);
+        long id = first.get("tradeId").asLong();
+        assertEquals(403, read("/trade/" + id, otherToken).path("code").asInt());
+        assertEquals(0, read("/trade", otherToken).get("data").get("total").asInt());
+        JsonNode detail = read("/trade/" + id, sellerToken).get("data");
+        assertEquals("测试买家", detail.get("counterpartName").asText());
+        assertEquals(List.of("contact", "accept", "reject"), actions(detail));
+        assertEquals(id, read("/messages/" + first.get("chatId"), buyerToken).at("/data/list/0/tradeId").asLong());
+        long second = apply(otherToken).get("tradeId").asLong();
+        JsonNode page = read("/trade?tab=pending&size=1", sellerToken).get("data");
+        assertEquals(2, page.get("total").asInt());
+        assertEquals(2, page.get("pages").asInt());
+        assertEquals(second, page.at("/list/0/tradeId").asLong());
+        assertEquals(id, read("/trade?page=2&size=1", sellerToken).at("/data/list/0/tradeId").asLong());
+        assertEquals(200, code(id, "accept", sellerToken));
+        assertEquals(id, read("/trade?tab=trading", buyerToken).at("/data/list/0/tradeId").asLong());
+        assertEquals(second, read("/trade?tab=ended", sellerToken).at("/data/list/0/tradeId").asLong());
+        assertEquals(0, read("/trade?tab=ended", buyerToken).get("data").get("total").asInt());
+        assertEquals(200, code(id, "cancel", buyerToken));
+        assertTrue(tGoodsService.lambdaUpdate().eq(TGoods::getGoodsId, goodsId)
+                .set(TGoods::getGoodsStatus, 2).set(TGoods::getGoodsName, "新名称").update());
+        assertEquals("交易测试商品", read("/trade/" + id, buyerToken).at("/data/goodsName").asText());
+    }
+
+    @Test
+    void buyPostLinksOnlyMyActiveTrade() throws Exception {
+        useBuyPost();
+        long id = apply(sellerToken).get("tradeId").asLong();
+        String path = "/goods/" + goodsId;
+        assertEquals("online", read(path, null).at("/data/goodsStatus").asText());
+        assertEquals(id, read(path, sellerToken).at("/data/activeTradeId").asLong());
+        assertFalse(read(path, otherToken).get("data").has("activeTradeId"));
+        assertEquals("seller", read("/trade", sellerToken).at("/data/list/0/role").asText());
+        assertEquals("buy", read("/trade/" + id, buyerToken).at("/data/type").asText());
+        assertEquals(200, code(id, "accept", buyerToken));
+        assertEquals("trading", read(path, null).at("/data/goodsStatus").asText());
+        assertFalse(read(path, null).get("data").has("activeTradeId"));
+        assertEquals(id, read(path, buyerToken).at("/data/activeTradeId").asLong());
+        assertEquals(200, code(id, "complete", buyerToken));
+        assertEquals("sold", read(path, buyerToken).at("/data/goodsStatus").asText());
+        assertFalse(read(path, sellerToken).get("data").has("activeTradeId"));
+        assertEquals(List.of("detail", "evaluate"), actions(read("/trade/" + id, buyerToken).get("data")));
+        assertEquals(200, evaluate());
+        assertEquals(List.of("detail"), actions(read("/trade/" + id, buyerToken).get("data")));
+    }
+
+    @Test
+    void expiredBeforeSweepHasNoActionsOrActiveLink() throws Exception {
+        long id = apply(buyerToken).get("tradeId").asLong();
+        expire(id);
+        assertEquals(0, read("/trade?tab=pending", buyerToken).get("data").get("total").asInt());
+        assertEquals("request_expired", read("/trade?tab=ended", buyerToken).at("/data/list/0/cancelType").asText());
+        assertEquals(List.of("detail"), actions(read("/trade/" + id, sellerToken).get("data")));
+        assertFalse(read("/goods/" + goodsId, buyerToken).get("data").has("activeTradeId"));
+        assertEquals(TradeStatus.PENDING, tTradeService.getById(id).getTradeStatus());
+    }
+
+    @Test
+    void cachedRecommendationsTrackReservationAndCancellation() throws Exception {
+        var cache = mock(RedisService.class);
+        var service = new RecommendationServiceImpl();
+        ReflectionTestUtils.setField(service, "redisService", cache);
+        ReflectionTestUtils.setField(service, "tGoodsMapper", goodsMapper);
+        ReflectionTestUtils.setField(service, "userGoodsBrowseMapper", mock(UserGoodsBrowseMapper.class));
+        when(cache.get("recommendation:hot_goods_cache")).thenReturn(List.of(
+                Map.of("goods_id", Long.MAX_VALUE), Map.of("goods_id", goodsId, "category_id", 1, "view_count", 0,
+                        "price", BigDecimal.ONE, "credit_star", 5, "credit_score", 100, "is_favorited", false)));
+        assertEquals(goodsId, service.getRecommendations(null, 1, 1).getList().get(0).getGoodsId());
+        long id = apply(buyerToken).get("tradeId").asLong();
+        assertEquals(200, code(id, "accept", sellerToken));
+        assertEquals(0L, service.getRecommendations(null, 1, 1).getTotal());
+        assertEquals(200, code(id, "cancel", sellerToken));
+        assertEquals(1L, service.getRecommendations(null, 1, 1).getTotal());
+    }
+
+    @Test
+    void migrateExistingRequestsOnceWithoutRenewal() throws Exception {
+        String key = "trade:req:" + goodsId + ":" + buyerId;
+        LocalDateTime created = LocalDateTime.now().minusHours(5).withNano(0);
+        var snapshot = new java.util.HashMap<String, Object>();
+        snapshot.put("goodsId", goodsId);
+        snapshot.put("buyerId", buyerId);
+        snapshot.put("sellerId", sellerId);
+        snapshot.put("unitPrice", new BigDecimal("6.10"));
+        snapshot.put("requestTime", created.format(TIME_FORMATTER));
+        try {
+            redis.opsForValue().set(key, snapshot, 2, TimeUnit.HOURS);
+            assertEquals(Map.of("eligible", 1), migration.migrate(false, goodsId));
+            assertEquals(0, read("/trade", buyerToken).get("data").get("total").asInt());
+            assertEquals(Map.of("imported", 1), migration.migrate(true, goodsId));
+            assertEquals(Map.of("existing", 1), migration.migrate(true, goodsId));
+            JsonNode migrated = read("/trade", buyerToken).at("/data/list/0");
+            assertEquals(created, time(migrated, "createTime"));
+            assertTrue(time(migrated, "expireTime").isBefore(LocalDateTime.now().plusHours(2)));
+            assertTrue(time(migrated, "expireTime").isAfter(LocalDateTime.now().plusMinutes(119)));
+            assertEquals(6.10, migrated.get("tradePrice").asDouble());
+            assertTrue(migrated.has("chatId"));
+            assertEquals(200, code(migrated.get("tradeId").asLong(), "withdraw", buyerToken));
+            assertEquals(Map.of("existing", 1), migration.migrate(true, goodsId));
+            assertTrue(redis.hasKey(key));
+            snapshot.put("requestTime", created.minusDays(3).format(TIME_FORMATTER));
+            redis.opsForValue().set(key, snapshot, 1, TimeUnit.HOURS);
+            assertEquals(Map.of("expired", 1), migration.migrate(true, goodsId));
+            snapshot.put("requestTime", created.format(TIME_FORMATTER));
+            redis.opsForValue().set(key, snapshot, 1, TimeUnit.HOURS);
+            assertTrue(tGoodsService.lambdaUpdate().eq(TGoods::getGoodsId, goodsId)
+                    .set(TGoods::getGoodsStatus, 2).update());
+            assertEquals(Map.of("unavailable", 1), migration.migrate(true, goodsId));
+            useBuyPost();
+            assertEquals(Map.of("buy", 1), migration.migrate(true, goodsId));
+            snapshot.put("unitPrice", "bad-price");
+            redis.opsForValue().set(key, snapshot, 1, TimeUnit.HOURS);
+            assertEquals(Map.of("invalid", 1), migration.migrate(true, goodsId));
+        } finally {
+            redis.delete(key);
+        }
     }
 
     @Test
@@ -327,7 +513,7 @@ class MessagesTradeIntegrationTest {
         assertEquals(sellerId, first.get("sellerId").asText());
         assertEquals(List.of("contact", "withdraw"), actions(first));
         assertEquals(List.of("contact", "accept", "reject"), actions(
-                objectMapper.valueToTree(TradeResponse.from(tTradeService.getById(id), buyerId, false))));
+                read("/trade/" + id, buyerToken).get("data")));
         assertEquals(time(first, "createTime").plusHours(48), time(first, "expireTime"));
         assertEquals(9.90, first.get("tradePrice").asDouble());
         assertEquals(first, apply(sellerToken));

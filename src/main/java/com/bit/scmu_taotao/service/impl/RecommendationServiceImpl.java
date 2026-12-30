@@ -6,6 +6,8 @@ import com.bit.scmu_taotao.dto.recommend.RecommendGoodsDTO;
 import com.bit.scmu_taotao.dto.recommend.RecommendListResponseDTO;
 import com.bit.scmu_taotao.dto.recommend.RecommendationStatisticsDTO;
 import com.bit.scmu_taotao.dto.recommend.UserCategoryPreferenceDTO;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.bit.scmu_taotao.entity.TGoods;
 import com.bit.scmu_taotao.entity.UserGoodsBrowse;
 import com.bit.scmu_taotao.mapper.TGoodsMapper;
 import com.bit.scmu_taotao.mapper.UserGoodsBrowseMapper;
@@ -22,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 @Service
@@ -79,9 +82,9 @@ public class RecommendationServiceImpl implements RecommendationService {
             response.setRecommendType("coldstart");
             List<Map<String, Object>> results;
             if (anonymousUser) {
-                results = getHotGoodsFromCache(safePageSize, safePage);
-                response.setTotal((long) Math.min(results.size(),
-                        configService.getConfigValue("hot_cache_count").intValue()));
+                List<Map<String, Object>> visible = getHotGoodsFromCache();
+                response.setTotal((long) visible.size());
+                results = visible.stream().skip(offset).limit(safePageSize).toList();
             } else {
                 results = tGoodsMapper.getColdStartRecommendations(safePageSize, offset, userId);
                 response.setTotal((long) results.size());
@@ -272,7 +275,7 @@ public class RecommendationServiceImpl implements RecommendationService {
     }
 
     @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> getHotGoodsFromCache(Integer pageSize, Integer page) {
+    private List<Map<String, Object>> getHotGoodsFromCache() {
         Object cachedObj = redisService.get(HOT_GOODS_CACHE_KEY);
         List<Map<String, Object>> allHotGoods;
 
@@ -282,19 +285,18 @@ public class RecommendationServiceImpl implements RecommendationService {
             allHotGoods = tGoodsMapper.getColdStartRecommendations(hotCacheCount, 0L, null);
             int hotCacheExpireHours = configService.getConfigValue("hot_cache_expire_hours").intValue();
             redisService.setWithExpire(HOT_GOODS_CACHE_KEY, allHotGoods, hotCacheExpireHours, TimeUnit.HOURS);
-        } else {
-            allHotGoods = (List<Map<String, Object>>) cachedObj;
+            return allHotGoods;
         }
-
-        // 分页处理
-        int start = (page - 1) * pageSize;
-        int end = Math.min(start + pageSize, allHotGoods.size());
-
-        if (start >= allHotGoods.size()) {
-            return new ArrayList<>();
+        allHotGoods = (List<Map<String, Object>>) cachedObj;
+        if (allHotGoods.isEmpty()) {
+            return List.of();
         }
-
-        return allHotGoods.subList(start, end);
+        // 热度顺序来自缓存，先批量核对在线状态再分页，避免锁定商品占据名额。
+        List<Long> ids = allHotGoods.stream().map(row -> ((Number) row.get("goods_id")).longValue()).toList();
+        Set<Long> online = tGoodsMapper.selectList(new LambdaQueryWrapper<TGoods>().select(TGoods::getGoodsId)
+                .in(TGoods::getGoodsId, ids).eq(TGoods::getGoodsStatus, 0).eq(TGoods::getIsDelete, 0))
+                .stream().map(TGoods::getGoodsId).collect(Collectors.toSet());
+        return allHotGoods.stream().filter(row -> online.contains(((Number) row.get("goods_id")).longValue())).toList();
     }
 
     private String buildAntiSpamKey(String userId, Long goodsId) {

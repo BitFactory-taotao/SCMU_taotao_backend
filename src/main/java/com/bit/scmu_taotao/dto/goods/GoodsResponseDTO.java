@@ -8,6 +8,8 @@ import java.util.List;
 @Data
 public class GoodsResponseDTO {
     private Long id;
+    private String goodsStatus;
+    private Long activeTradeId;
     private String name;
     private String desc;
     private BigDecimal price;

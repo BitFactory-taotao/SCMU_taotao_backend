@@ -31,6 +31,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import static com.bit.scmu_taotao.util.common.KeyDescription.DEFAULT_AVATAR;
+import static com.bit.scmu_taotao.util.common.KeyDescription.STATUS_INT_TO_STR;
 import static com.bit.scmu_taotao.util.common.KeyDescription.GOODS_STATUS_TRADING;
 
 /**
@@ -74,9 +75,6 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
 
     private static final Map<String, Integer> STATUS_STR_TO_INT = Map.of(
             "online", 0, "sold", 1, "offline", 2, "audit", 3, "trading", GOODS_STATUS_TRADING
-    );
-    private static final Map<Integer, String> STATUS_INT_TO_STR = Map.of(
-            0, "online", 1, "sold", 2, "offline", 3, "audit", GOODS_STATUS_TRADING, "trading"
     );
 
     @Override
