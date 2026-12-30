@@ -17,6 +17,7 @@ import com.bit.scmu_taotao.util.common.Result;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.util.StringUtils;
@@ -48,15 +49,47 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
 
     @Override
     public ChatSession findSessionByUsers(String userId1, String userId2) {
-        LambdaQueryWrapper<ChatSession> queryWrapper = new LambdaQueryWrapper<>();
-        queryWrapper.and(wrapper -> wrapper
-                .eq(ChatSession::getUser1Id, userId1)
-                .eq(ChatSession::getUser2Id, userId2)
-        ).or(wrapper -> wrapper
-                .eq(ChatSession::getUser1Id, userId2)
-                .eq(ChatSession::getUser2Id, userId1)
-        );
-        return baseMapper.selectOne(queryWrapper);
+        return baseMapper.selectOne(sessionPair(userId1, userId2));
+    }
+
+    private LambdaQueryWrapper<ChatSession> sessionPair(String first, String second) {
+        return new LambdaQueryWrapper<ChatSession>()
+                .apply("user_low = LEAST({0}, {1}) AND user_high = GREATEST({0}, {1})", first, second);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public SessionResult openSession(String userId1, String userId2) {
+        ChatSession session = findSessionByUsers(userId1, userId2);
+        Date now = new Date();
+        if (session == null) {
+            ChatSession fresh = new ChatSession();
+            fresh.setUser1Id(userId1);
+            fresh.setUser2Id(userId2);
+            fresh.setStatus(1);
+            fresh.setLastTime(now);
+            try {
+                if (baseMapper.insert(fresh) != 1 || fresh.getChatId() == null) {
+                    throw new IllegalStateException("会话创建失败");
+                }
+                return new SessionResult(fresh.getChatId(), true);
+            } catch (DuplicateKeyException conflict) {
+                // 并发首次联系时，以当前读获取已提交的会话，避免重复读快照仍返回空。
+                session = baseMapper.selectOne(sessionPair(userId1, userId2).last("FOR UPDATE"));
+                if (session == null) {
+                    throw conflict;
+                }
+            }
+        }
+
+        ChatSession update = new ChatSession();
+        update.setChatId(session.getChatId());
+        update.setStatus(1);
+        update.setLastTime(now);
+        if (!updateById(update)) {
+            throw new IllegalStateException("会话恢复失败");
+        }
+        return new SessionResult(session.getChatId(), false);
     }
 
     @Override
@@ -143,54 +176,38 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                 return Result.fail(400, "商品当前不可联系");
             }
 
-            String sellerId = goods.getUserId();
-            if (sellerId == null || sellerId.isBlank()) {
-                return Result.fail(400, "商品未绑定商家");
+            String publisherId = goods.getUserId();
+            if (publisherId == null || publisherId.isBlank()) {
+                return Result.fail(400, "商品未绑定发布者");
             }
-            if (userId.equals(sellerId)) {
+            if (userId.equals(publisherId)) {
                 return Result.fail(400, "不能联系自己");
             }
 
-            ChatSession session = findSessionByUsers(userId, sellerId);
-            boolean created = false;
-            Date now = new Date();
-
-            if (session == null) {
-                session = new ChatSession();
-                session.setUser1Id(userId);
-                session.setUser2Id(sellerId);
-                session.setStatus(1);
-                session.setLastTime(now);
-                this.save(session);
-                created = true;
-                appendContactInitSystemMessages(session.getChatId(), userId, sellerId);
-            } else {
-                if (!Integer.valueOf(1).equals(session.getStatus())) {
-                    session.setStatus(1);
-                }
-                session.setLastTime(now);
-                this.updateById(session);
+            SessionResult session = openSession(userId, publisherId);
+            if (session.created()) {
+                appendContactInitSystemMessages(session.chatId(), userId, publisherId);
             }
 
             Map<String, Object> data = new HashMap<>();
-            data.put("chatId", session.getChatId());
-            data.put("sellerId", sellerId);
-            data.put("created", created);
-            return Result.ok("联系商家成功", data);
+            data.put("chatId", session.chatId());
+            data.put("sellerId", publisherId); // 兼容原联系接口，该字段表示帖子发布者
+            data.put("created", session.created());
+            return Result.ok("联系发布者成功", data);
         } catch (Exception e) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
-            log.error("联系商家失败: goodsId={}, userId={}", goodsId, userId, e);
-            return Result.fail(500, "联系商家失败");
+            log.error("联系发布者失败: goodsId={}, userId={}", goodsId, userId, e);
+            return Result.fail(500, "联系发布者失败");
         }
     }
 
-    private void appendContactInitSystemMessages(Long chatId, String buyerId, String sellerId) {
-        if (chatId == null || !StringUtils.hasText(buyerId) || !StringUtils.hasText(sellerId)) {
+    private void appendContactInitSystemMessages(Long chatId, String visitorId, String publisherId) {
+        if (chatId == null || !StringUtils.hasText(visitorId) || !StringUtils.hasText(publisherId)) {
             return;
         }
 
-        insertSystemMessage(chatId, "system", buyerId, 0, null, "您已开始与商家沟通，请注意文明交流");
-        insertSystemMessage(chatId, "system", sellerId, 0, null, "有用户对您的商品感兴趣，开始了沟通");
+        insertSystemMessage(chatId, "system", visitorId, 0, null, "您已开始与发布者沟通，请注意文明交流");
+        insertSystemMessage(chatId, "system", publisherId, 0, null, "有用户对您发布的信息感兴趣，开始了沟通");
     }
 
     /**

@@ -28,7 +28,8 @@ public class WebConfig implements WebMvcConfigurer {
                         "/error",           // 错误页面放行
                         "/static/**",       // 静态资源放行
                         "/favicon.ico",     // 图标放行
-                        "/ws/**",           // WebSocket 握手路径放行，由握手拦截器鉴权
+                        "/ws/messages",     // 交由 WebSocket 握手拦截器鉴权
+                        "/ws/messages/**",   // SockJS 子路径
                         "/test-only/auth/**" // test profile 下用于联调的临时发 token 接口
                 );
     }

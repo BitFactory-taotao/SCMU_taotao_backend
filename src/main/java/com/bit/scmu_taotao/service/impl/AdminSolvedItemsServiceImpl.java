@@ -186,14 +186,15 @@ public class AdminSolvedItemsServiceImpl implements AdminSolvedItemsService {
         wrapper.orderByDesc(TGoods::getUpdateTime);
 
         Page<TGoods> resultPage = tGoodsService.page(page, wrapper);
+        Map<Long, String> images = tGoodsImageService.getMainImageUrls(
+                resultPage.getRecords().stream().map(TGoods::getGoodsId).toList());
         List<SolvedGoodsItemDTO> list = resultPage.getRecords().stream().map(goods -> {
             SolvedGoodsItemDTO dto = new SolvedGoodsItemDTO();
             dto.setGoodsId(goods.getGoodsId());
             dto.setName(goods.getGoodsName());
             dto.setRemark(goods.getGoodsNote());
             dto.setPrice(goods.getPrice());
-            // TODO N+1查询解决
-            dto.setImgUrl(resolveMainImage(goods.getGoodsId()));
+            dto.setImgUrl(images.getOrDefault(goods.getGoodsId(), ""));
             dto.setPublishTime(formatDateTime(goods.getCreateTime()));
             dto.setHandleStatus(resolveGoodsHandleStatus(goods.getIsAudited()));
             dto.setHandleTime(formatDateTime(goods.getUpdateTime()));
@@ -575,13 +576,6 @@ public class AdminSolvedItemsServiceImpl implements AdminSolvedItemsService {
         }
         Object tag = rows.get(0).get("tag");
         return tag == null ? "" : String.valueOf(tag);
-    }
-
-    /**
-     * 获取商品主图
-     */
-    private String resolveMainImage(Long goodsId) {
-        return tGoodsImageService.getMainImageUrl(goodsId);
     }
 
     /**

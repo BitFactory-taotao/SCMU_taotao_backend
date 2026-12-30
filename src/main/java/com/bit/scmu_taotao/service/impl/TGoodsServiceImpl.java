@@ -14,6 +14,7 @@ import com.bit.scmu_taotao.config.storage.S3StorageProperties;
 import com.bit.scmu_taotao.dto.goods.GoodsCategoryResponseDTO;
 import com.bit.scmu_taotao.dto.goods.GoodsFilterRequestDTO;
 import com.bit.scmu_taotao.dto.goods.GoodsRequestDTO;
+import com.bit.scmu_taotao.dto.goods.HomeGoodsRequestDTO;
 import com.bit.scmu_taotao.dto.goods.SearchRequestDTO;
 import com.bit.scmu_taotao.mapper.ChatMessageMapper;
 import com.bit.scmu_taotao.service.storage.ObjectStorageService;
@@ -71,6 +72,9 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
     private ChatSessionService chatSessionService;
 
     @Autowired
+    private TradeService tradeWorkflow;
+
+    @Autowired
     private RedisService redisService;
 
     @Autowired
@@ -81,10 +85,6 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
 
     @Autowired
     private SensitiveWordService sensitiveWordService;
-
-    private static final Set<String> VALID_TABS = Set.of(
-            "recommend", "dormitory", "entertainment", "study", "pre-order"
-    );
 
     private static final Map<String, String> TAB_TO_CATEGORY_NAME = Map.of(
             "dormitory", "宿舍用品",
@@ -125,70 +125,49 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
     }
 
     @Override
-    public Result getFilteredGoods(GoodsFilterRequestDTO filter, Integer page, Integer size, String currentUserId) {
-        return queryGoods(filter, null, page, size, currentUserId);
-    }
+    public Result getHomeGoodsList(HomeGoodsRequestDTO query) {
+        int page = query.getPage() == null || query.getPage() < 1 ? 1 : query.getPage();
+        int size = query.getSize() == null || query.getSize() < 1 ? 10 : Math.min(query.getSize(), 50);
 
-    @Override
-    public Result getHomeGoodsList(String tab, String category, Integer page, Integer size, String currentUserId) {
-        String effectiveTab = normalizeTab(tab, category);
-        if (!VALID_TABS.contains(effectiveTab)) {
-            return Result.fail(400, "tab参数非法");
+        // 新筛选参数优先，旧标签仅在两者均未指定时参与解析。
+        if (query.getType() != null || query.getCategoryId() != null) {
+            return queryGoods(query, null, page, size);
         }
-
-        int safePage = page == null || page < 1 ? 1 : page;
-        int safeSize = size == null || size < 1 ? 10 : Math.min(size, 50);
-
-        if ("recommend".equals(effectiveTab)) {
-            return buildRecommendResult(currentUserId, safePage, safeSize);
+        String tab = normalizeTab(query.getTab(), query.getCategory());
+        if ("recommend".equals(tab)) {
+            return buildRecommendResult(UserContext.getUserId(), page, size);
         }
-
-        if ("pre-order".equals(effectiveTab)) {
-            return buildGoodsPage(2, null, null, safePage, safeSize, currentUserId);
+        if ("pre-order".equals(tab)) {
+            return buildGoodsPage(2, null, null, page, size);
         }
-        Integer categoryId = resolveCategoryIdByTab(effectiveTab);
+        Integer categoryId = resolveCategoryIdByTab(tab);
         if (categoryId == null) {
             return Result.fail(400, "tab参数非法");
         }
-        return buildGoodsPage(1, categoryId, null, safePage, safeSize, currentUserId);
-    }
-
-    @Override
-    public Result searchHomeGoods(String keyword, Integer page, Integer size) {
-        SearchRequestDTO query = new SearchRequestDTO();
-        query.setKeyword(keyword);
-        query.setPage(page);
-        query.setSize(size);
-        return searchHomeGoods(query);
+        return buildGoodsPage(1, categoryId, null, page, size);
     }
 
     @Override
     public Result searchHomeGoods(SearchRequestDTO query) {
-        String keyword = query.getKeyword() == null ? "" : query.getKeyword().trim();
-        if (keyword.isBlank()) {
-            return Result.fail(400, "keyword不能为空");
-        }
+        String keyword = query.getKeyword().trim();
+        int page = Objects.requireNonNullElse(query.getPage(), 1);
+        int size = Objects.requireNonNullElse(query.getSize(), 10);
+        log.info("首页搜索请求：keyword={}, page={}, size={}", keyword, page, size);
         try {
-            return queryGoods(query, keyword, query.getPage(), query.getSize(), UserContext.getUserId());
+            return queryGoods(query, keyword, page, size);
         } catch (Exception e) {
-            log.error("首页搜索失败：keyword={}, page={}, size={}", keyword, query.getPage(), query.getSize(), e);
+            log.error("首页搜索失败：keyword={}, page={}, size={}", keyword, page, size, e);
             return Result.fail(500, "首页搜索失败，请稍后重试");
         }
     }
 
-    /** 列表和搜索共用频道、分类校验，未指定频道时查出售商品。 */
-    private Result queryGoods(GoodsFilterRequestDTO filter, String keyword, Integer page, Integer size, String userId) {
-        String type = filter.getType();
-        if (type != null && !"sell".equals(type) && !"buy".equals(type)) {
-            return Result.fail(400, "type参数非法");
-        }
+    /** DTO 校验格式，这里只核对分类是否存在。 */
+    private Result queryGoods(GoodsFilterRequestDTO filter, String keyword, int page, int size) {
         Integer categoryId = filter.getCategoryId();
-        if (categoryId != null && (categoryId < 1 || tGoodsCategoryService.getById(categoryId) == null)) {
+        if (categoryId != null && tGoodsCategoryService.getById(categoryId) == null) {
             return Result.fail(400, "categoryId参数非法");
         }
-        int safePage = page == null || page < 1 ? 1 : page;
-        int safeSize = size == null || size < 1 ? 10 : Math.min(size, 50);
-        return buildGoodsPage("buy".equals(type) ? 2 : 1, categoryId, keyword, safePage, safeSize, userId);
+        return buildGoodsPage("buy".equals(filter.getType()) ? 2 : 1, categoryId, keyword, page, size);
     }
 
     @Override
@@ -212,7 +191,7 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
             }
 
             if (category != null && !category.isBlank()) {
-                Integer categoryId = resolveAuditCategoryId(category.trim());
+                Integer categoryId = resolveCategoryIdByTab(category.trim());
                 if (categoryId == null) {
                     return Result.fail(400, "category参数非法");
                 }
@@ -230,8 +209,9 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
             queryWrapper.orderByDesc(TGoods::getCreateTime);
 
             Page<TGoods> goodsPage = this.page(new Page<>(safePage, safeSize), queryWrapper);
+            GoodsPageData pageData = loadPageData(goodsPage.getRecords());
             List<GoodsAuditListItemDTO> list = goodsPage.getRecords().stream()
-                    .map(this::buildAuditGoodsListItem)
+                    .map(goods -> buildAuditGoodsListItem(goods, pageData))
                     .collect(Collectors.toList());
 
             Map<String, Object> data = new HashMap<>();
@@ -291,7 +271,8 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
 
             List<TGoods> goodsList = this.list(new LambdaQueryWrapper<TGoods>()
                     .in(TGoods::getGoodsId, ids)
-                    .eq(TGoods::getIsDelete, 0));
+                    .eq(TGoods::getIsDelete, 0)
+                    .orderByAsc(TGoods::getGoodsId).last("FOR UPDATE"));
             if (goodsList.isEmpty()) {
                 return Result.fail(404, "商品不存在");
             }
@@ -308,7 +289,10 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
 
             for (TGoods goods : goodsList) {
                 goods.setIsAudited(1);
-                goods.setGoodsStatus(0); // 审核通过后设为在线状态
+                // 巡检不能把已锁定、已下架或已售商品重新上架。
+                if (Integer.valueOf(3).equals(goods.getGoodsStatus())) {
+                    goods.setGoodsStatus(0);
+                }
                 goods.setRejectReason(null);
                 if (!this.updateById(goods)) {
                     throw new IllegalStateException("更新商品审核状态失败，goodsId=" + goods.getGoodsId());
@@ -318,6 +302,7 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
             log.info("商品巡检通过成功：goodsIds={}, count={}", ids, goodsList.size());
             return Result.ok("操作成功", null);
         } catch (Exception e) {
+            org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             log.error("商品巡检通过失败：goodsIds={}", goodsIds, e);
             return Result.fail("商品巡检通过失败，请稍后重试");
         }
@@ -338,7 +323,8 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
 
             List<TGoods> goodsList = this.list(new LambdaQueryWrapper<TGoods>()
                     .in(TGoods::getGoodsId, ids)
-                    .eq(TGoods::getIsDelete, 0));
+                    .eq(TGoods::getIsDelete, 0)
+                    .orderByAsc(TGoods::getGoodsId).last("FOR UPDATE"));
             if (goodsList.isEmpty()) {
                 return Result.fail(404, "商品不存在");
             }
@@ -354,41 +340,25 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
             }
 
             for (TGoods goods : goodsList) {
-                goods.setGoodsStatus(2);
+                if (!Integer.valueOf(1).equals(goods.getGoodsStatus())) {
+                    goods.setGoodsStatus(2);
+                }
                 goods.setIsAudited(2);
                 goods.setRejectReason(trimmedReason);
                 if (!this.updateById(goods)) {
                     throw new IllegalStateException("更新商品下架状态失败，goodsId=" + goods.getGoodsId());
                 }
+                tradeWorkflow.closeUnavailableGoods(goods.getGoodsId());
 
                 if (goods.getUserId() != null && !goods.getUserId().isBlank()) {
                     String targetUserId = goods.getUserId();
 
                     // 1) 查找是否已有 system <-> user 的会话（复用）
-                    ChatSession session = chatSessionService.findSessionByUsers("system", targetUserId);
+                    Long chatId = chatSessionService.openSession("system", targetUserId).chatId();
                     Date now = new Date();
-                    boolean createdSession = false;
-                    if (session == null) {
-                        // 2) 没有则创建新会话
-                        session = new ChatSession();
-                        session.setUser1Id("system");
-                        session.setUser2Id(targetUserId);
-                        session.setStatus(1);
-                        session.setLastTime(now);
-                        chatSessionService.save(session); // 保存后 session.chatId 应被填充
-                        createdSession = true;
-                    } else {
-                        // 3) 确保会话为正常状态并更新 lastTime
-                        if (!Integer.valueOf(1).equals(session.getStatus())) {
-                            session.setStatus(1);
-                        }
-                        session.setLastTime(now);
-                        chatSessionService.updateById(session);
-                    }
 
-                    // 4) 构建并保存系统消息（关联到会话）
                     ChatMessage message = new ChatMessage();
-                    message.setChatId(session.getChatId());
+                    message.setChatId(chatId);
                     message.setSendId("system");
                     message.setReceiveId(targetUserId);
                     message.setMsgType(0);
@@ -399,7 +369,7 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
 
                     // 5) 更新会话的 lastMsg/lastTime（把系统消息作为最后消息）
                     ChatSession updateSession = new ChatSession();
-                    updateSession.setChatId(session.getChatId());
+                    updateSession.setChatId(chatId);
                     updateSession.setLastMsg(message.getMsgContent());
                     updateSession.setLastTime(now);
                     chatSessionService.updateById(updateSession);
@@ -419,6 +389,7 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
             log.info("商品巡检驳回成功：goodsIds={}, count={}, reason={}", ids, goodsList.size(), trimmedReason);
             return Result.ok("操作成功，已下架相关商品并通知用户", null);
         } catch (Exception e) {
+            org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             log.error("商品巡检驳回失败：goodsIds={}, reason={}", goodsIds, reason, e);
             return Result.fail("商品巡检驳回失败，请稍后重试");
         }
@@ -434,26 +405,15 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
         return "recommend";
     }
 
-    private Integer resolveAuditCategoryId(String category) {
-        String categoryName = TAB_TO_CATEGORY_NAME.get(category);
-        if (categoryName == null) {
-            return null;
-        }
-        QueryWrapper<TGoodsCategory> wrapper = new QueryWrapper<>();
-        wrapper.eq("category_name", categoryName).last("LIMIT 1");
-        TGoodsCategory goodsCategory = tGoodsCategoryService.getOne(wrapper);
-        return goodsCategory == null ? null : goodsCategory.getCategoryId();
-    }
-
-    private GoodsAuditListItemDTO buildAuditGoodsListItem(TGoods goods) {
+    private GoodsAuditListItemDTO buildAuditGoodsListItem(TGoods goods, GoodsPageData pageData) {
         GoodsAuditListItemDTO item = new GoodsAuditListItemDTO();
         item.setId(goods.getGoodsId());
         item.setName(goods.getGoodsName());
         item.setRemark(goods.getGoodsNote() == null ? "" : goods.getGoodsNote());
         item.setPrice(goods.getPrice());
-        item.setImgUrl(getMainImage(goods.getGoodsId()));
+        item.setImgUrl(pageData.images().getOrDefault(goods.getGoodsId(), ""));
         item.setPublishTime(goods.getCreateTime() == null ? "" : goods.getCreateTime().format(DATE_TIME_FORMATTER));
-        TUser publisher = tUserService.getById(goods.getUserId());
+        TUser publisher = pageData.publishers().get(goods.getUserId());
         item.setPublisherName(publisher == null ? "未知" : publisher.getUserName());
         item.setPublisherId(goods.getUserId());
         return item;
@@ -500,9 +460,8 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
         return Result.ok("请求成功", data);
     }
 
-    private Result buildGoodsPage(int goodsType, Integer categoryId, String keyword,
-                                  int page, int size, String currentUserId) {
-        Set<String> blacklistedUserIds = getBlacklistedUserIds(currentUserId);
+    private Result buildGoodsPage(int goodsType, Integer categoryId, String keyword, int page, int size) {
+        Set<String> blacklistedUserIds = getBlacklistedUserIds(UserContext.getUserId());
         LambdaQueryWrapper<TGoods> queryWrapper = new LambdaQueryWrapper<>();
         queryWrapper.eq(TGoods::getIsDelete, 0)
                 .eq(TGoods::getGoodsStatus, 0)
@@ -521,13 +480,14 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
 
         Page<TGoods> goodsPage = this.page(new Page<>(page, size), queryWrapper);
 
+        GoodsPageData pageData = loadPageData(goodsPage.getRecords());
         List<Map<String, Object>> list = goodsPage.getRecords().stream().map(goods -> {
-            TUser publisher = tUserService.getById(goods.getUserId());
+            TUser publisher = pageData.publishers().get(goods.getUserId());
             return GoodsListItemAssembler.buildGoodsRow(
                     goods.getGoodsId(), goods.getGoodsName(),
                     goods.getGoodsNote() == null ? "" : goods.getGoodsNote(),
                     goods.getPrice(),
-                    getMainImage(goods.getGoodsId()),
+                    pageData.images().getOrDefault(goods.getGoodsId(), ""),
                     goods.getCreateTime() == null ? "" : goods.getCreateTime().format(DATE_TIME_FORMATTER),
                     publisher == null ? "未知" : publisher.getUserName(),
                     goods.getUserId());
@@ -555,8 +515,17 @@ public class TGoodsServiceImpl extends ServiceImpl<TGoodsMapper, TGoods>
         return category == null ? null : category.getCategoryId();
     }
 
-    private String getMainImage(Long goodsId) {
-        return tGoodsImageService.getMainImageUrl(goodsId);
+    private record GoodsPageData(Map<String, TUser> publishers, Map<Long, String> images) {}
+
+    private GoodsPageData loadPageData(List<TGoods> goods) {
+        if (goods.isEmpty()) {
+            return new GoodsPageData(Map.of(), Map.of());
+        }
+        List<String> ids = goods.stream().map(TGoods::getUserId).distinct().toList();
+        Map<String, TUser> publishers = tUserService.listByIds(ids).stream()
+                .collect(Collectors.toMap(TUser::getUserId, user -> user));
+        return new GoodsPageData(publishers,
+                tGoodsImageService.getMainImageUrls(goods.stream().map(TGoods::getGoodsId).toList()));
     }
 
     private Set<String> getBlacklistedUserIds(String currentUserId) {

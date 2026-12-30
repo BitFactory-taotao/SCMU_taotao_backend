@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.bit.scmu_taotao.dto.goods.GoodsResponseDTO;
 import com.bit.scmu_taotao.dto.goods.PublisherDTO;
 import com.bit.scmu_taotao.dto.goods.GoodsRequestDTO;
+import com.bit.scmu_taotao.dto.goods.HomeGoodsRequestDTO;
 import com.bit.scmu_taotao.dto.goods.SearchRequestDTO;
 import com.bit.scmu_taotao.entity.ChatMessage;
 import com.bit.scmu_taotao.entity.ChatSession;
@@ -28,6 +29,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.BindingResult;
+import org.springframework.validation.Validator;
 
 import java.util.HashMap;
 import java.util.List;
@@ -47,6 +49,9 @@ class GoodsControllerTest {
 
     @Autowired
     private GoodsController goodsController;
+
+    @Autowired
+    private Validator validator;
 
     @Autowired
     private TGoodsService goodsService;
@@ -157,7 +162,9 @@ class GoodsControllerTest {
     }
 
     private BindingResult bind(Object target) {
-        return new BeanPropertyBindingResult(target, "query");
+        BindingResult result = new BeanPropertyBindingResult(target, "query");
+        validator.validate(target, result);
+        return result;
     }
 
     @SuppressWarnings("unchecked")
@@ -311,7 +318,9 @@ class GoodsControllerTest {
         Long sellId = publishGoods(SELLER, "UT-宿舍洗衣机", "sell");
         publishGoods(SELLER, "UT-娱乐耳机", "sell"); // 该商品也属于宿舍用品分类，仅验证可查到
 
-        Result result = goodsController.getHomeGoodsList("dormitory", null, 1, 10);
+        HomeGoodsRequestDTO query = new HomeGoodsRequestDTO();
+        query.setTab("dormitory");
+        Result result = goodsController.getHomeGoodsList(query, bind(query));
         assertEquals(200, result.getCode());
         List<Map<String, Object>> list = extractList(result);
         assertTrue(list.stream().anyMatch(row -> asLong(row.get("id")) == sellId),
@@ -324,7 +333,9 @@ class GoodsControllerTest {
         publishGoods(SELLER, "UT-在售台灯", "sell");
         Long buyId = publishGoods(BUYER, "UT-预购游戏机", "buy");
 
-        Result result = goodsController.getHomeGoodsList("pre-order", null, 1, 10);
+        HomeGoodsRequestDTO query = new HomeGoodsRequestDTO();
+        query.setTab("pre-order");
+        Result result = goodsController.getHomeGoodsList(query, bind(query));
         List<Map<String, Object>> list = extractList(result);
         assertTrue(list.stream().anyMatch(row -> asLong(row.get("id")) == buyId),
                 "pre-order 首页应包含预购商品");
@@ -335,7 +346,9 @@ class GoodsControllerTest {
     @Test
     @DisplayName("getHomeGoodsList: 非法 tab 返回 400")
     void testHomeListInvalidTab() {
-        Result result = goodsController.getHomeGoodsList("not_a_tab", null, 1, 10);
+        HomeGoodsRequestDTO query = new HomeGoodsRequestDTO();
+        query.setTab("not_a_tab");
+        Result result = goodsController.getHomeGoodsList(query, bind(query));
         assertEquals(400, result.getCode());
     }
 
@@ -344,7 +357,9 @@ class GoodsControllerTest {
     void testHomeListRowFields() {
         publishGoods(SELLER, "UT-首页列表商品", "sell");
 
-        Result result = goodsController.getHomeGoodsList("dormitory", null, 1, 10);
+        HomeGoodsRequestDTO query = new HomeGoodsRequestDTO();
+        query.setTab("dormitory");
+        Result result = goodsController.getHomeGoodsList(query, bind(query));
         Map<String, Object> row = extractList(result).stream()
                 .filter(r -> "UT-首页列表商品".equals(r.get("name")))
                 .findFirst().orElse(null);

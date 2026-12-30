@@ -6,6 +6,7 @@ import com.bit.scmu_taotao.dto.TradeEvaluateSubmitRequest;
 import com.bit.scmu_taotao.entity.TEvaluate;
 import com.bit.scmu_taotao.entity.TEvaluateImage;
 import com.bit.scmu_taotao.entity.TTrade;
+import com.bit.scmu_taotao.entity.TradeStatus;
 import com.bit.scmu_taotao.service.impl.TEvaluateImageServiceImpl;
 import com.bit.scmu_taotao.service.TEvaluateService;
 import com.bit.scmu_taotao.mapper.TEvaluateMapper;
@@ -62,19 +63,26 @@ public class TEvaluateServiceImpl extends ServiceImpl<TEvaluateMapper, TEvaluate
                     .eq(TTrade::getSellerId, request.getSellerId())
                     .eq(TTrade::getBuyerId, buyerId)
                     .eq(TTrade::getIsDelete, 0)
+                    .eq(TTrade::getTradeStatus, TradeStatus.COMPLETED)
                     .orderByDesc(TTrade::getTradeTime)
                     .orderByDesc(TTrade::getCreateTime)
-                    .last("limit 1"), false);
+                    .last("LIMIT 1 FOR UPDATE"), false);
 
             if (trade == null) {
                 return Result.fail(404, "未找到对应交易记录");
             }
 
+            // 锁住成交记录后检查有效评价，重试保留首次提交的评分、正文和附图。
+            if (this.exists(new LambdaQueryWrapper<TEvaluate>()
+                    .eq(TEvaluate::getTradeId, trade.getTradeId()).eq(TEvaluate::getIsDelete, 0))) {
+                return Result.ok("该交易已评价", null);
+            }
+
             TEvaluate evaluate = new TEvaluate();
             evaluate.setTradeId(trade.getTradeId());
             evaluate.setGoodsId(request.getGoodsId());
-            evaluate.setBuyerId(buyerId);
-            evaluate.setSellerId(request.getSellerId().trim());
+            evaluate.setBuyerId(trade.getBuyerId());
+            evaluate.setSellerId(trade.getSellerId());
             evaluate.setDescScore(request.getGoodsDescScore());
             evaluate.setCommScore(request.getCommunicateScore());
             evaluate.setTotalScore(request.getTotalScore());

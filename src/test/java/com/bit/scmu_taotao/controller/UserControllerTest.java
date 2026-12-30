@@ -413,6 +413,7 @@ class UserControllerTest {
         trade.setTradePrice(new BigDecimal("199.99"));
         trade.setTradePlace("学校门口");
         trade.setTradeTime(LocalDateTime.now());
+        trade.setTradeStatus(com.bit.scmu_taotao.entity.TradeStatus.COMPLETED);
         trade.setIsDelete(0);
         tTradeService.save(trade);
         return trade.getTradeId();

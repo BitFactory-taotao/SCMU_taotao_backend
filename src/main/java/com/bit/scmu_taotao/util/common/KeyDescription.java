@@ -15,6 +15,7 @@ public class KeyDescription {
     public static final String TRADE_INTENT_PREFIX = "trade:req:";
     public static final int GOODS_STATUS_ONLINE = 0;
     public static final int GOODS_STATUS_SOLD = 1;
+    public static final int GOODS_STATUS_TRADING = 4;
 
     // Redis 缓存配置
     public static final String CACHE_KEY_OVERVIEW = "admin:dashboard:overview";

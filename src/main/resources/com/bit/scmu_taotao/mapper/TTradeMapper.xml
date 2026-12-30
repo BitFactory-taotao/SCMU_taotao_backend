@@ -11,6 +11,18 @@
             <result property="buyerId" column="buyer_id" />
             <result property="tradePrice" column="trade_price" />
             <result property="tradePlace" column="trade_place" />
+            <result property="goodsTypeSnapshot" column="goods_type_snapshot" />
+            <result property="tradeStatus" column="trade_status" />
+            <result property="expireTime" column="expire_time" />
+            <result property="acceptTime" column="accept_time" />
+            <result property="cancelTime" column="cancel_time" />
+            <result property="cancelUserId" column="cancel_user_id" />
+            <result property="cancelType" column="cancel_type" />
+            <result property="cancelReason" column="cancel_reason" />
+            <result property="goodsNameSnapshot" column="goods_name_snapshot" />
+            <result property="goodsNoteSnapshot" column="goods_note_snapshot" />
+            <result property="goodsImageSnapshot" column="goods_image_snapshot" />
+            <result property="chatId" column="chat_id" />
             <result property="tradeTime" column="trade_time" />
             <result property="createTime" column="create_time" />
             <result property="updateTime" column="update_time" />
@@ -19,6 +31,8 @@
 
     <sql id="Base_Column_List">
         trade_id,goods_id,seller_id,buyer_id,trade_price,trade_place,
+        goods_type_snapshot,trade_status,expire_time,accept_time,cancel_time,cancel_user_id,cancel_type,
+        cancel_reason,goods_name_snapshot,goods_note_snapshot,goods_image_snapshot,chat_id,
         trade_time,create_time,update_time,is_delete
     </sql>
 </mapper>

@@ -18,6 +18,11 @@ public interface ChatSessionService extends IService<ChatSession> {
      */
     ChatSession findSessionByUsers(String userId1, String userId2);
 
+    record SessionResult(Long chatId, boolean created) {}
+
+    /** 联系、交易和系统通知按双方身份复用会话。 */
+    SessionResult openSession(String userId1, String userId2);
+
     Result listMySessions(String userId, Integer page, Integer size);
 
     Result contactSeller(Long goodsId, String userId);

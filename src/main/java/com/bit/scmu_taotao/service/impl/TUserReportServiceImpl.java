@@ -312,26 +312,11 @@ public class TUserReportServiceImpl extends ServiceImpl<TUserReportMapper, TUser
     private void sendSystemMessage(String targetUserId, String content) {
         try {
             // 1) 查找是否已有 system↔user 的会话
-            ChatSession session = chatSessionService.findSessionByUsers("system", targetUserId);
+            Long chatId = chatSessionService.openSession("system", targetUserId).chatId();
             Date now = new Date();
-            if (session == null) {
-                session = new ChatSession();
-                session.setUser1Id("system");
-                session.setUser2Id(targetUserId);
-                session.setStatus(1);
-                session.setLastTime(now);
-                chatSessionService.save(session);
-            } else {
-                if (!Integer.valueOf(1).equals(session.getStatus())) {
-                    session.setStatus(1);
-                }
-                session.setLastTime(now);
-                chatSessionService.updateById(session);
-            }
 
-            // 2) 保存系统消息
             ChatMessage message = new ChatMessage();
-            message.setChatId(session.getChatId());
+            message.setChatId(chatId);
             message.setSendId("system");
             message.setReceiveId(targetUserId);
             message.setMsgType(0);
@@ -342,7 +327,7 @@ public class TUserReportServiceImpl extends ServiceImpl<TUserReportMapper, TUser
 
             // 3) 更新会话 lastMsg/lastTime
             ChatSession updateSession = new ChatSession();
-            updateSession.setChatId(session.getChatId());
+            updateSession.setChatId(chatId);
             updateSession.setLastMsg(content);
             updateSession.setLastTime(now);
             chatSessionService.updateById(updateSession);

@@ -8,6 +8,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.util.UrlPathHelper;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -28,32 +29,23 @@ public class LoginInterceptor implements HandlerInterceptor {
 
     // ObjectMapper 作为工具类直接实例化，无需依赖 Spring 容器
     private final ObjectMapper objectMapper = new ObjectMapper();
-
+    private static final Pattern GOODS_DETAIL = Pattern.compile("/goods/[0-9]+");
+    private static final Pattern USER_HOME = Pattern.compile("/user/[^/;]+/home");
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
         String method = request.getMethod();
-        String requestUri = request.getRequestURI();
-        String contextPath = request.getContextPath();
-        String path = requestUri.substring(contextPath.length());
-
-        // 1. 获取 Token
+        String path = requestPath(request);
         String token = request.getHeader("Authorization");
-        log.info("收到请求：{}，requestURI={}，path={}，Token={}", method, requestUri, path, token);
+        log.info("收到请求：{}，path={}，携带凭据={}", method, path, hasText(token));
 
         // 放行预检请求，避免 CORS 失败
         if ("OPTIONS".equalsIgnoreCase(method)) {
             return true;
         }
 
-        // 公共 GET：可匿名；若带 token 且有效则注入 UserContext
-        if (isPublicGet(method, path, request.getPathInfo())) {
-            trySetUserContextFromToken(token,path);
-            return true;
-        }
-
-        // 其他请求：必须登录
-        if (trySetUserContextFromToken(token,path)) {
+        // 公开 GET 也解析有效凭据，以便应用当前用户的黑名单。
+        if (trySetUserContextFromToken(token, path) || isPublicGet(method, path)) {
             return true;
         }
 
@@ -62,20 +54,28 @@ public class LoginInterceptor implements HandlerInterceptor {
         return false;
     }
 
-    private boolean isPublicGet(String method, String path, String pathInfo) {
-        if (!"GET".equalsIgnoreCase(method)) {
-            return false;
+    /** 前缀映射优先取容器提供的相对路径。默认映射下 servletPath 可能就是完整业务路径。 */
+    private String requestPath(HttpServletRequest request) {
+        String path = request.getPathInfo();
+        if (path == null || path.isEmpty()) {
+            path = UrlPathHelper.defaultInstance.getPathWithinApplication(request);
+            String servletPath = request.getServletPath();
+            if (hasText(servletPath) && path.startsWith(servletPath + "/")) {
+                path = path.substring(servletPath.length());
+            }
         }
-        if (path.contains("/ws")) {
-            return true;
-        }
-        // 公共 GET 路由：商品列表、分类、搜索、详情和用户主页
-        return path.endsWith("/goods")
-                || "/goods/categories".equals(pathInfo == null ? path : pathInfo)
-                || path.endsWith("/goods/search")
-                || path.matches(".*/goods/\\d+")
-                || path.matches(".*/user/[^/]+/home");
+        return UrlPathHelper.defaultInstance.removeSemicolonContent(path);
     }
+
+    private boolean isPublicGet(String method, String path) {
+        return "GET".equalsIgnoreCase(method) && (
+                "/goods".equals(path)
+                || "/goods/categories".equals(path)
+                || "/goods/search".equals(path)
+                || GOODS_DETAIL.matcher(path).matches()
+                || USER_HOME.matcher(path).matches());
+    }
+
     private boolean trySetUserContextFromToken(String token, String path) {
         if (!hasText(token)) {
             return false;
@@ -84,11 +84,11 @@ public class LoginInterceptor implements HandlerInterceptor {
         // 这里从 Redis 拿到的是 generateAdminToken 存入的 "ADMIN:admin01" 或者原有的 "2023001"
         String rawValue = tokenUtil.validateToken(cleanToken);
 
-        if (rawValue == null) {
+        if (!hasText(rawValue)) {
             return false;
         }
         rawValue = rawValue.replace("\"", "");
-        boolean isAdminPath = path.contains("/admin"); // 判断是否是管理端接口
+        boolean isAdminPath = "/admin".equals(path) || path.startsWith("/admin/"); // 判断是否是管理端接口
         boolean isAdminToken = rawValue.startsWith("ADMIN:"); // 判断是否是管理员 Token
         // 逻辑 A：访问管理端接口，但不是管理员 Token -> 拒绝
         if (isAdminPath && !isAdminToken) {
@@ -97,8 +97,11 @@ public class LoginInterceptor implements HandlerInterceptor {
         }
         // 逻辑 B：管理员 Token 访问学生端接口 -> 允许（方便测试），但要去掉前缀
         // 逻辑 C：正常的学生 Token 访问学生接口 -> 允许
-        String finalId = isAdminToken ? rawValue.replace("ADMIN:", "") : rawValue;
+        String finalId = isAdminToken ? rawValue.substring("ADMIN:".length()) : rawValue;
         // 统一注入上下文，业务代码拿到的 ID 永远是不带前缀的纯 ID
+        if (!hasText(finalId)) {
+            return false;
+        }
         UserContext.setUserId(finalId);
         return true;
     }

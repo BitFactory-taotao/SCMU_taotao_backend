@@ -6,7 +6,10 @@ import com.bit.scmu_taotao.service.TGoodsImageService;
 import com.bit.scmu_taotao.mapper.TGoodsImageMapper;
 import org.springframework.stereotype.Service;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
 * @author 35314
@@ -28,14 +31,25 @@ public class TGoodsImageServiceImpl extends ServiceImpl<TGoodsImageMapper, TGood
 
     @Override
     public String getMainImageUrl(Long goodsId) {
-        if (goodsId == null) {
-            return "";
+        return goodsId == null ? "" : getMainImageUrls(List.of(goodsId)).getOrDefault(goodsId, "");
+    }
+
+    /** 单条与批量共用主图规则，同一排序值下取最早的图片。 */
+    @Override
+    public Map<Long, String> getMainImageUrls(Collection<Long> goodsIds) {
+        if (goodsIds.isEmpty()) {
+            return Map.of();
         }
-        List<TGoodsImage> images = baseMapper.selectByGoodsId(goodsId.intValue());
-        if (images == null || images.isEmpty() || images.get(0).getImageUrl() == null) {
-            return "";
+        List<TGoodsImage> images = lambdaQuery()
+                .select(TGoodsImage::getGoodsId, TGoodsImage::getImageUrl)
+                .in(TGoodsImage::getGoodsId, goodsIds)
+                .orderByAsc(TGoodsImage::getSort).orderByAsc(TGoodsImage::getImageId)
+                .list();
+        Map<Long, String> urls = new HashMap<>();
+        for (TGoodsImage image : images) {
+            urls.putIfAbsent(image.getGoodsId(), image.getImageUrl() == null ? "" : image.getImageUrl());
         }
-        return images.get(0).getImageUrl();
+        return urls;
     }
 }
 

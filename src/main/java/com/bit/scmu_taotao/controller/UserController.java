@@ -78,7 +78,7 @@ public class UserController {
      *
      * @param page   页码，默认1
      * @param size   每页条数，默认10
-     * @param status 状态 (online/offline)
+     * @param status 状态 (online/offline/trading/sold)
      * @return 预购商品列表
      */
     @GetMapping("/goods/buy")

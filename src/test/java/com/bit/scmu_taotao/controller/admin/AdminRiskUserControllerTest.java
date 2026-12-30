@@ -683,6 +683,7 @@ class AdminRiskUserControllerTest {
         t.setSellerId(sellerId);
         t.setBuyerId(buyerId);
         t.setTradePrice(java.math.BigDecimal.TEN);
+        t.setTradeStatus(com.bit.scmu_taotao.entity.TradeStatus.COMPLETED);
         t.setIsDelete(0);
         tradeService.save(t);
         return t.getTradeId();

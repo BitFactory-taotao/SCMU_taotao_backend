@@ -1,52 +1,62 @@
 package com.bit.scmu_taotao.controller;
 
+import com.bit.scmu_taotao.dto.trade.TradeRequest;
 import com.bit.scmu_taotao.service.TradeService;
+import com.bit.scmu_taotao.service.TradeService.Action;
 import com.bit.scmu_taotao.util.UserContext;
 import com.bit.scmu_taotao.util.common.Result;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
-@Slf4j
 @Validated
 @RestController
+@RequestMapping("/trade")
 public class TradeController {
-
     @Autowired
     private TradeService tradeService;
 
-    @DeleteMapping("/trade/request/{goodsId}")
-    public Result withdrawTradeRequest(@PathVariable("goodsId") @Min(1) Long goodsId) {
-        String userId = UserContext.getUserId();
-        if (userId == null) {
-            return Result.fail(401, "用户未登录");
-        }
-        log.info("收到买家撤回交易请求: goodsId={}, buyerId={}", goodsId, userId);
-        return tradeService.withdrawTradeRequest(goodsId, userId);
+    @PostMapping
+    public Result initiateTrade(@Valid @RequestBody TradeRequest request) {
+        return tradeService.initiateTrade(request.goodsId(), UserContext.getUserId());
     }
 
-    @PostMapping("/trade/reject/{goodsId}/{buyerId}")
-    public Result rejectTradeRequest(@PathVariable("goodsId") @Min(1) Long goodsId,
-                                     @PathVariable("buyerId") String buyerId) {
-        String userId = UserContext.getUserId();
-        if (userId == null) {
-            return Result.fail(401, "用户未登录");
-        }
-        log.info("收到卖家拒绝交易请求: goodsId={}, buyerId={}, sellerId={}", goodsId, buyerId, userId);
-        return tradeService.rejectTradeRequest(goodsId, buyerId, userId);
+    @PostMapping("/{tradeId}/withdraw")
+    public Result withdraw(@PathVariable @Min(1) Long tradeId) {
+        return tradeService.changeTrade(tradeId, Action.WITHDRAW, UserContext.getUserId());
     }
 
-    @PostMapping("/trade/confirm/{goodsId}/{buyerId}")
-    public Result confirmTrade(@PathVariable("goodsId") @Min(1) Long goodsId,
-                               @PathVariable("buyerId") String buyerId) {
-        String userId = UserContext.getUserId();
-        if (userId == null) {
-            return Result.fail(401, "用户未登录");
-        }
-        log.info("收到卖家确认交易请求: goodsId={}, buyerId={}, sellerId={}", goodsId, buyerId, userId);
-        return tradeService.confirmTrade(goodsId, buyerId, userId);
+    @PostMapping("/{tradeId}/reject")
+    public Result reject(@PathVariable @Min(1) Long tradeId) {
+        return tradeService.changeTrade(tradeId, Action.REJECT, UserContext.getUserId());
+    }
+
+    @PostMapping("/{tradeId}/accept")
+    public Result accept(@PathVariable @Min(1) Long tradeId) {
+        return tradeService.changeTrade(tradeId, Action.ACCEPT, UserContext.getUserId());
+    }
+
+    @PostMapping("/{tradeId}/cancel")
+    public Result cancel(@PathVariable @Min(1) Long tradeId) {
+        return tradeService.changeTrade(tradeId, Action.CANCEL, UserContext.getUserId());
+    }
+
+    @PostMapping("/{tradeId}/complete")
+    public Result complete(@PathVariable @Min(1) Long tradeId) {
+        return tradeService.changeTrade(tradeId, Action.COMPLETE, UserContext.getUserId());
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public Result invalidTradeId() {
+        return Result.fail(400, "交易 ID 必须为正整数");
+    }
+
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public Result conflict() {
+        return Result.fail(409, "交易状态已变化，请刷新后重试");
     }
 }
-

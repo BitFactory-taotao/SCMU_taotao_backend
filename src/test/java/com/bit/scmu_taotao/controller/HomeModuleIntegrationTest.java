@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.bit.scmu_taotao.entity.TBlacklist;
 import com.bit.scmu_taotao.entity.TGoods;
 import com.bit.scmu_taotao.entity.TGoodsCategory;
+import com.bit.scmu_taotao.entity.TGoodsImage;
+import com.bit.scmu_taotao.service.TGoodsImageService;
 import com.bit.scmu_taotao.entity.TUser;
 import com.bit.scmu_taotao.service.TBlacklistService;
 import com.bit.scmu_taotao.service.impl.TGoodsCategoryServiceImpl;
@@ -14,7 +16,6 @@ import com.bit.scmu_taotao.util.common.Result;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -25,8 +26,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
-import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -58,6 +57,9 @@ class HomeModuleIntegrationTest {
     private TGoodsService tGoodsService;
 
     @Autowired
+    private TGoodsImageService images;
+
+    @Autowired
     private TGoodsCategoryServiceImpl tGoodsCategoryService;
 
     @Autowired
@@ -68,9 +70,6 @@ class HomeModuleIntegrationTest {
 
     @Autowired
     private TokenUtil tokenUtil;
-
-    @Autowired
-    private RequestMappingHandlerMapping requestMappingHandlerMapping;
 
     private String uniqueToken;
     private String testUserId;
@@ -135,8 +134,6 @@ class HomeModuleIntegrationTest {
     @Test
     @DisplayName("首页搜索: 关键字命中商品并返回标准分页结构")
     void testSearchSuccess() throws Exception {
-        Assumptions.assumeTrue(isSearchEndpointAvailable(), "未检测到 /goods/search 映射，跳过搜索集成测试");
-
         Result result = callApi("/goods/search", Map.of(
                 "keyword", uniqueToken,
                 "page", "1",
@@ -157,8 +154,6 @@ class HomeModuleIntegrationTest {
     @Test
     @DisplayName("首页搜索: keyword为空白时返回400业务码")
     void testSearchKeywordBlank() throws Exception {
-        Assumptions.assumeTrue(isSearchEndpointAvailable(), "未检测到 /goods/search 映射，跳过搜索集成测试");
-
         Result result = callApi("/goods/search", Map.of(
                 "keyword", "   "
         ));
@@ -337,6 +332,75 @@ class HomeModuleIntegrationTest {
         assertEquals(400, callApi("/goods/search", Map.of("size", "51", "keyword", uniqueToken)).getCode());
     }
 
+    @Test
+    @DisplayName("旧参数优先级为 tab、category、默认推荐，新参数覆盖两种旧参数")
+    void homeParameterPriority() throws Exception {
+        Map<String, Object> recommended = assertOkAndGetData(callApi("/goods", Map.of()));
+        assertTrue(recommended.containsKey("list"));
+        Map<String, Object> legacy = assertOkAndGetData(callApi("/goods",
+                Map.of("tab", " pre-order ", "category", "dormitory", "size", "50")));
+        assertTrue(getList(legacy).stream().anyMatch(row -> asLong(row.get("id")) == preOrderGoodsId));
+        assertTrue(getList(legacy).stream().noneMatch(row -> asLong(row.get("id")) == categoryGoodsId));
+        Map<String, Object> filtered = assertOkAndGetData(callApi("/goods",
+                Map.of("tab", "bad", "category", "bad", "type", "sell", "size", "50")));
+        assertTrue(getList(filtered).stream().anyMatch(row -> asLong(row.get("id")) == categoryGoodsId));
+        assertTrue(getList(filtered).stream().noneMatch(row -> asLong(row.get("id")) == preOrderGoodsId));
+        assertTrue(getList(filtered).stream().noneMatch(row -> asLong(row.get("id")) == blockedGoodsId));
+    }
+
+    @Test
+    @Transactional
+    @DisplayName("首页分页越界回退或封顶，搜索分页严格校验")
+    void homePaginationFallbackAndCap() throws Exception {
+        Integer category = ensureCategory("分页" + uniqueToken);
+        for (int n = 0; n < 51; n++) {
+            createGoods(testUserId, category, "分页" + uniqueToken + n, "", "", 1);
+        }
+        String id = category.toString();
+        Map<String, Object> first = assertOkAndGetData(callApi("/goods",
+                Map.of("categoryId", id, "page", "-1", "size", "0")));
+        assertEquals(10, getList(first).size());
+        assertEquals(6, asLong(first.get("pages")));
+        Map<String, Object> capped = assertOkAndGetData(callApi("/goods",
+                Map.of("categoryId", id, "size", "51")));
+        assertEquals(50, getList(capped).size());
+        assertEquals(2, asLong(capped.get("pages")));
+        Map<String, Object> last = assertOkAndGetData(callApi("/goods/search", Map.of(
+                "keyword", uniqueToken, "categoryId", id, "page", "2", "size", "50")));
+        assertEquals(1, getList(last).size());
+        assertEquals(51, asLong(last.get("total")));
+        assertEquals(400, callApi("/goods/search", Map.of("keyword", uniqueToken, "size", "0")).getCode());
+        assertEquals(400, callApi("/goods/search", Map.of()).getCode());
+        assertEquals(400, callApi("/goods", Map.of("page", "abc")).getCode());
+    }
+
+    @Test
+    @Transactional
+    void batchImagesSelectLowestSortAndUseEmptyStringWhenMissing() throws Exception {
+        Integer category = ensureCategory("主图" + uniqueToken);
+        Long withImage = createGoods(testUserId, category, "有图" + uniqueToken, "", "", 1);
+        Long noImage = createGoods(testUserId, category, "无图" + uniqueToken, "", "", 1);
+        for (int sort : List.of(3, 1, 2)) {
+            TGoodsImage image = new TGoodsImage();
+            image.setGoodsId(withImage);
+            image.setSort(sort);
+            image.setImageUrl("https://example.com/" + sort);
+            assertTrue(images.save(image));
+        }
+        for (String path : List.of("/goods", "/goods/search")) {
+            var data = assertOkAndGetData(callApi(path, Map.of("categoryId", category.toString(),
+                    "keyword", uniqueToken)));
+            var rows = getList(data);
+            assertEquals(2, rows.size());
+            for (var row : rows) {
+                long id = asLong(row.get("id"));
+                assertTrue(id == withImage || id == noImage);
+                assertEquals(id == withImage ? "https://example.com/1" : "", row.get("imgUrl"));
+                assertEquals("首页测试用户", row.get("publisherName"));
+            }
+        }
+    }
+
     private void assertSingleGoods(String path, Map<String, String> params, Long expectedId) throws Exception {
         Map<String, Object> data = assertOkAndGetData(callApi(path, params));
         assertEquals(1, asLong(data.get("total")));
@@ -425,13 +489,4 @@ class HomeModuleIntegrationTest {
         return ((Number) value).longValue();
     }
 
-    private boolean isSearchEndpointAvailable() {
-        for (RequestMappingInfo info : requestMappingHandlerMapping.getHandlerMethods().keySet()) {
-            if (info.getPatternValues().contains("/goods/search")) {
-                return true;
-            }
-        }
-        return false;
-    }
 }
-

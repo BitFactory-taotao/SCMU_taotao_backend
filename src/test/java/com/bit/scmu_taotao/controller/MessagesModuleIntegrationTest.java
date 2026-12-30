@@ -5,10 +5,11 @@ import com.bit.scmu_taotao.entity.ChatMessage;
 import com.bit.scmu_taotao.entity.ChatSession;
 import com.bit.scmu_taotao.entity.TGoods;
 import com.bit.scmu_taotao.entity.TGoodsCategory;
+import com.bit.scmu_taotao.entity.TTrade;
 import com.bit.scmu_taotao.entity.TUser;
+import com.bit.scmu_taotao.mapper.TTradeMapper;
 import com.bit.scmu_taotao.service.ChatMessageService;
 import com.bit.scmu_taotao.service.ChatSessionService;
-import com.bit.scmu_taotao.service.RedisService;
 import com.bit.scmu_taotao.service.impl.TGoodsCategoryServiceImpl;
 import com.bit.scmu_taotao.service.TGoodsService;
 import com.bit.scmu_taotao.service.TUserService;
@@ -27,15 +28,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -58,7 +56,7 @@ class MessagesModuleIntegrationTest {
     @Autowired private TGoodsCategoryServiceImpl tGoodsCategoryService;
     @Autowired private ChatSessionService chatSessionService;
     @Autowired private ChatMessageService chatMessageService;
-    @Autowired private RedisService redisService;
+    @Autowired private TTradeMapper tradeMapper;
     @Autowired private TokenUtil tokenUtil;
 
     private String buyerId;
@@ -66,7 +64,6 @@ class MessagesModuleIntegrationTest {
     private String buyerToken;
     private Long goodsId;
     private Long chatId;
-    private String tradeKey;
 
     @BeforeEach
     void setUp() {
@@ -82,7 +79,6 @@ class MessagesModuleIntegrationTest {
         sendSellerMessages(chatId, sellerId);
 
         buyerToken = tokenUtil.generateToken(buyerId);
-        tradeKey = "trade:req:" + goodsId + ":" + buyerId;
     }
 
     @AfterEach
@@ -92,10 +88,10 @@ class MessagesModuleIntegrationTest {
             chatSessionService.removeById(chatId);
         }
         if (goodsId != null) {
+            tradeMapper.delete(new LambdaQueryWrapper<TTrade>().eq(TTrade::getGoodsId, goodsId));
             tGoodsService.removeById(goodsId);
         }
         tGoodsService.remove(new LambdaQueryWrapper<TGoods>().eq(TGoods::getUserId, buyerId).or().eq(TGoods::getUserId, sellerId));
-        redisService.delete(tradeKey);
         if (buyerToken != null) {
             tokenUtil.invalidateToken(buyerToken);
         }
@@ -155,7 +151,7 @@ class MessagesModuleIntegrationTest {
     @DisplayName("发起交易：自己给自己发起交易失败")
     void initiateTradeSelfFail() throws Exception {
         Long selfGoodsId = createGoods(buyerId, ensureCategory("消息测试分类"), 0);
-        Result result = callPost("/messages/{goodsId}/trade", Map.of(), selfGoodsId);
+        Result result = callPostJson("/trade", Map.of(), Map.of("goodsId", selfGoodsId));
         assertEquals(400, result.getCode());
         assertTrue(result.getMsg().contains("不能与自己发起交易"));
         tGoodsService.removeById(selfGoodsId);
@@ -165,44 +161,34 @@ class MessagesModuleIntegrationTest {
     @DisplayName("发起交易：商品已成交/已下架失败")
     void initiateTradeGoodsNotAvailableFail() throws Exception {
         Long soldGoodsId = createGoods(sellerId, ensureCategory("消息测试分类"), 1);
-        Result sold = callPost("/messages/{goodsId}/trade", Map.of(), soldGoodsId);
-        assertEquals(400, sold.getCode());
+        Result sold = callPostJson("/trade", Map.of(), Map.of("goodsId", soldGoodsId));
+        assertEquals(409, sold.getCode());
         assertTrue(sold.getMsg().contains("商品当前不可交易"));
         tGoodsService.removeById(soldGoodsId);
 
         Long offlineGoodsId = createGoods(sellerId, ensureCategory("消息测试分类"), 2);
-        Result offline = callPost("/messages/{goodsId}/trade", Map.of(), offlineGoodsId);
-        assertEquals(400, offline.getCode());
+        Result offline = callPostJson("/trade", Map.of(), Map.of("goodsId", offlineGoodsId));
+        assertEquals(409, offline.getCode());
         assertTrue(offline.getMsg().contains("商品当前不可交易"));
         tGoodsService.removeById(offlineGoodsId);
     }
 
     @Test
-    @DisplayName("发起交易：Redis Key已存在时返回剩余TTL")
-    void initiateTradeReuseRedisTtl() throws Exception {
-        redisService.setWithExpire(tradeKey, new HashMap<>(Map.of("goodsId", goodsId)), 300, TimeUnit.SECONDS);
-        LocalDateTime start = LocalDateTime.now();
-
-        Result result = callPost("/messages/{goodsId}/trade", Map.of(), goodsId);
-        Map<String, Object> data = okData(result);
-        LocalDateTime expireTime = LocalDateTime.parse((String) data.get("expireTime"), TIME_FORMATTER);
-        long remainSeconds = Duration.between(start, expireTime).getSeconds();
-
-        assertEquals(200, result.getCode());
-        assertTrue(remainSeconds >= 280 && remainSeconds <= 300);
+    @DisplayName("重复申请返回同一交易并保留数据库剩余期限")
+    void initiateTradeReuseRemainingTime() throws Exception {
+        Map<String, Object> first = okData(callPostJson("/trade", Map.of(), Map.of("goodsId", goodsId)));
+        long id = ((Number) first.get("tradeId")).longValue();
+        LocalDateTime deadline = LocalDateTime.now().plusMinutes(5).withNano(0);
+        TTrade trade = tradeMapper.selectById(id);
+        trade.setExpireTime(deadline);
+        assertEquals(1, tradeMapper.updateById(trade));
+        Map<String, Object> repeated = okData(callPostJson("/trade", Map.of(), Map.of("goodsId", goodsId)));
+        assertEquals(first.get("tradeId"), repeated.get("tradeId"));
+        assertEquals(deadline.format(TIME_FORMATTER), repeated.get("expireTime"));
     }
 
     private Result callGet(String path, Map<String, String> params, Object... uriVars) throws Exception {
         var request = uriVars.length == 0 ? get(path) : get(path, uriVars);
-        for (Map.Entry<String, String> entry : params.entrySet()) {
-            request.param(entry.getKey(), entry.getValue());
-        }
-        request.header("Authorization", "Bearer " + buyerToken);
-        return readResult(mockMvc.perform(request).andExpect(status().isOk()).andReturn());
-    }
-
-    private Result callPost(String path, Map<String, String> params, Object... uriVars) throws Exception {
-        var request = uriVars.length == 0 ? post(path) : post(path, uriVars);
         for (Map.Entry<String, String> entry : params.entrySet()) {
             request.param(entry.getKey(), entry.getValue());
         }

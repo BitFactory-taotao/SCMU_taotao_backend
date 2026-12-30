@@ -68,7 +68,7 @@ public class TGoods {
     private String exchangePlace;
 
     /**
-     * 状态（0=在售(online), 1=成交(sold), 2=下架(offline),  3=审核(audit)）(deprecated)
+     * 状态（0=在售(online), 1=成交(sold), 2=下架(offline),  3=审核(audit), 4=交易中(trading)）
      */
     private Integer goodsStatus;
 

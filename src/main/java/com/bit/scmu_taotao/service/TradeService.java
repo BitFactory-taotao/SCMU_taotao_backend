@@ -1,18 +1,40 @@
 package com.bit.scmu_taotao.service;
 
+import com.bit.scmu_taotao.entity.TTrade;
+import com.bit.scmu_taotao.entity.TradeStatus;
 import com.bit.scmu_taotao.util.common.Result;
 
-/**
- * 交易工作流服务
- * 承接买家发起交易、撤回交易、卖家拒绝/确认成交等交易意图编排
- */
 public interface TradeService {
+    /** 操作权限和前端按钮共用同一组规则。 */
+    enum Action {
+        WITHDRAW(TradeStatus.PENDING), ACCEPT(TradeStatus.PENDING), REJECT(TradeStatus.PENDING),
+        COMPLETE(TradeStatus.TRADING), CANCEL(TradeStatus.TRADING);
 
-    Result initiateTrade(Long goodsId, String userId);
+        private final TradeStatus requiredStatus;
 
-    Result withdrawTradeRequest(Long goodsId, String buyerId);
+        Action(TradeStatus requiredStatus) {
+            this.requiredStatus = requiredStatus;
+        }
 
-    Result rejectTradeRequest(Long goodsId, String buyerId, String sellerId);
+        public boolean matchesStatus(TTrade trade) {
+            return trade.getTradeStatus() == requiredStatus;
+        }
 
-    Result confirmTrade(Long goodsId, String buyerId, String sellerId);
+        public boolean allows(TTrade trade, String userId) {
+            return switch (this) {
+                case ACCEPT, REJECT -> userId.equals(trade.publisherId());
+                case WITHDRAW -> userId.equals(trade.applicantId());
+                case COMPLETE -> userId.equals(trade.getBuyerId());
+                case CANCEL -> userId.equals(trade.getBuyerId()) || userId.equals(trade.getSellerId());
+            };
+        }
+    }
+
+    Result initiateTrade(Long goodsId, String applicantId);
+
+    Result changeTrade(Long tradeId, Action action, String userId);
+
+    void expireRequest(Long tradeId);
+
+    void closeUnavailableGoods(Long goodsId);
 }

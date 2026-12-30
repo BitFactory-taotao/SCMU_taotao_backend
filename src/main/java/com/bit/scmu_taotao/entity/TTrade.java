@@ -4,7 +4,6 @@ import com.baomidou.mybatisplus.annotation.*;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.Date;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Data;
@@ -38,14 +37,44 @@ public class TTrade {
     private String buyerId;
 
     /**
-     * 最终成交价
+     * 申请时的标价或求购参考预算
      */
     private BigDecimal tradePrice;
 
     /**
-     * 实际交易点
+     * 约定交易点
      */
     private String tradePlace;
+
+    private TradeStatus tradeStatus;
+    private Integer goodsTypeSnapshot;
+
+    public boolean buyRequest() {
+        return Integer.valueOf(2).equals(goodsTypeSnapshot);
+    }
+
+    public String type() {
+        return buyRequest() ? "buy" : "sell";
+    }
+
+    public String applicantId() {
+        return buyRequest() ? sellerId : buyerId;
+    }
+
+    public String publisherId() {
+        return buyRequest() ? buyerId : sellerId;
+    }
+
+    private LocalDateTime expireTime;
+    private LocalDateTime acceptTime;
+    private LocalDateTime cancelTime;
+    private String cancelUserId;
+    private String cancelType;
+    private String cancelReason;
+    private String goodsNameSnapshot;
+    private String goodsNoteSnapshot;
+    private String goodsImageSnapshot;
+    private Long chatId;
 
     /**
      * 完成时间
@@ -70,65 +99,4 @@ public class TTrade {
      * 软删除
      */
     private Integer isDelete;
-
-    @Override
-    public boolean equals(Object that) {
-        if (this == that) {
-            return true;
-        }
-        if (that == null) {
-            return false;
-        }
-        if (getClass() != that.getClass()) {
-            return false;
-        }
-        TTrade other = (TTrade) that;
-        return (this.getTradeId() == null ? other.getTradeId() == null : this.getTradeId().equals(other.getTradeId()))
-            && (this.getGoodsId() == null ? other.getGoodsId() == null : this.getGoodsId().equals(other.getGoodsId()))
-            && (this.getSellerId() == null ? other.getSellerId() == null : this.getSellerId().equals(other.getSellerId()))
-            && (this.getBuyerId() == null ? other.getBuyerId() == null : this.getBuyerId().equals(other.getBuyerId()))
-            && (this.getTradePrice() == null ? other.getTradePrice() == null : this.getTradePrice().equals(other.getTradePrice()))
-            && (this.getTradePlace() == null ? other.getTradePlace() == null : this.getTradePlace().equals(other.getTradePlace()))
-            && (this.getTradeTime() == null ? other.getTradeTime() == null : this.getTradeTime().equals(other.getTradeTime()))
-            && (this.getCreateTime() == null ? other.getCreateTime() == null : this.getCreateTime().equals(other.getCreateTime()))
-            && (this.getUpdateTime() == null ? other.getUpdateTime() == null : this.getUpdateTime().equals(other.getUpdateTime()))
-            && (this.getIsDelete() == null ? other.getIsDelete() == null : this.getIsDelete().equals(other.getIsDelete()));
-    }
-
-    @Override
-    public int hashCode() {
-        final int prime = 31;
-        int result = 1;
-        result = prime * result + ((getTradeId() == null) ? 0 : getTradeId().hashCode());
-        result = prime * result + ((getGoodsId() == null) ? 0 : getGoodsId().hashCode());
-        result = prime * result + ((getSellerId() == null) ? 0 : getSellerId().hashCode());
-        result = prime * result + ((getBuyerId() == null) ? 0 : getBuyerId().hashCode());
-        result = prime * result + ((getTradePrice() == null) ? 0 : getTradePrice().hashCode());
-        result = prime * result + ((getTradePlace() == null) ? 0 : getTradePlace().hashCode());
-        result = prime * result + ((getTradeTime() == null) ? 0 : getTradeTime().hashCode());
-        result = prime * result + ((getCreateTime() == null) ? 0 : getCreateTime().hashCode());
-        result = prime * result + ((getUpdateTime() == null) ? 0 : getUpdateTime().hashCode());
-        result = prime * result + ((getIsDelete() == null) ? 0 : getIsDelete().hashCode());
-        return result;
-    }
-
-    @Override
-    public String toString() {
-        StringBuilder sb = new StringBuilder();
-        sb.append(getClass().getSimpleName());
-        sb.append(" [");
-        sb.append("Hash = ").append(hashCode());
-        sb.append(", tradeId=").append(tradeId);
-        sb.append(", goodsId=").append(goodsId);
-        sb.append(", sellerId=").append(sellerId);
-        sb.append(", buyerId=").append(buyerId);
-        sb.append(", tradePrice=").append(tradePrice);
-        sb.append(", tradePlace=").append(tradePlace);
-        sb.append(", tradeTime=").append(tradeTime);
-        sb.append(", createTime=").append(createTime);
-        sb.append(", updateTime=").append(updateTime);
-        sb.append(", isDelete=").append(isDelete);
-        sb.append("]");
-        return sb.toString();
-    }
 }

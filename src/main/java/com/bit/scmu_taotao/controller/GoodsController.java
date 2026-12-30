@@ -1,9 +1,9 @@
 package com.bit.scmu_taotao.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.bit.scmu_taotao.dto.goods.GoodsFilterRequestDTO;
 import com.bit.scmu_taotao.dto.goods.GoodsRequestDTO;
 import com.bit.scmu_taotao.dto.goods.GoodsResponseDTO;
+import com.bit.scmu_taotao.dto.goods.HomeGoodsRequestDTO;
 import com.bit.scmu_taotao.dto.goods.PublisherDTO;
 import com.bit.scmu_taotao.dto.goods.SearchRequestDTO;
 import com.bit.scmu_taotao.entity.*;
@@ -13,14 +13,12 @@ import com.bit.scmu_taotao.util.UserContext;
 import com.bit.scmu_taotao.util.common.Result;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
-@Slf4j
 @RestController
 @RequestMapping("/goods")
 public class GoodsController {
@@ -41,46 +39,28 @@ public class GoodsController {
         return tGoodsService.getGoodsCategories();
     }
 
-    /** 新筛选条件优先，未传时沿用原首页标签。 */
     @GetMapping
-    public Result getHomeGoodsList(
-            @RequestParam(required = false) String tab,
-            @RequestParam(required = false) String category,
-            @RequestParam(defaultValue = "1") Integer page,
-            @RequestParam(defaultValue = "10") Integer size,
-            @Valid GoodsFilterRequestDTO filter, BindingResult bindingResult) {
+    public Result getHomeGoodsList(@Valid HomeGoodsRequestDTO query, BindingResult bindingResult) {
         if (bindingResult.hasErrors()) {
-            return Result.fail(400, "商品类型或分类参数非法");
+            return invalidQuery(bindingResult);
         }
-        if (filter.getType() == null && filter.getCategoryId() == null) {
-            return getHomeGoodsList(tab, category, page, size);
-        }
-        return tGoodsService.getFilteredGoods(filter, page, size, UserContext.getUserId());
+        return tGoodsService.getHomeGoodsList(query);
     }
 
-    /**
-     * 首页Tab商品列表
-     * 支持tab参数，category作为兼容参数
-     */
-    public Result getHomeGoodsList(String tab, String category, Integer page, Integer size) {
-        String currentUserId = UserContext.getUserId();
-        return tGoodsService.getHomeGoodsList(tab, category, page, size, currentUserId);
-    }
-
-    /**
-     * 首页模糊搜索（匹配商品名称、描述、备注）
-     */
     @GetMapping("/search")
     public Result searchHomeGoods(@Valid SearchRequestDTO query, BindingResult bindingResult) {
         if (bindingResult.hasErrors()) {
-            String msg = bindingResult.getFieldError() != null
-                    ? bindingResult.getFieldError().getDefaultMessage()
-                    : "参数错误";
-            return Result.fail(400, msg);
+            return invalidQuery(bindingResult);
         }
-
-        log.info("首页搜索请求：keyword={}, page={}, size={}", query.getKeyword(), query.getPage(), query.getSize());
         return tGoodsService.searchHomeGoods(query);
+    }
+
+    private Result invalidQuery(BindingResult bindingResult) {
+        var error = bindingResult.getFieldError();
+        if (error == null || error.isBindingFailure()) {
+            return Result.fail(400, "请求参数格式错误");
+        }
+        return Result.fail(400, error.getDefaultMessage());
     }
 
     @PostMapping

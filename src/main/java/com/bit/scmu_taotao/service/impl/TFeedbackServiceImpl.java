@@ -283,28 +283,11 @@ public class TFeedbackServiceImpl extends ServiceImpl<TFeedbackMapper, TFeedback
             if (resolvedFeedback != null && resolvedFeedback.getUserId() != null) {
                 String targetUserId = resolvedFeedback.getUserId();
                 // 1) 查找是否已有 system <-> user 的会话（复用）
-                ChatSession session = chatSessionService.findSessionByUsers("system", targetUserId);
+                Long chatId = chatSessionService.openSession("system", targetUserId).chatId();
                 Date now = new Date();
-                if (session == null) {
-                    // 2) 没有则创建新会话
-                    session = new ChatSession();
-                    session.setUser1Id("system");
-                    session.setUser2Id(targetUserId);
-                    session.setStatus(1);
-                    session.setLastTime(now);
-                    chatSessionService.save(session); // 保存后 session.chatId 应被填充
-                } else {
-                    // 3) 确保会话为正常状态并更新 lastTime
-                    if (!Integer.valueOf(1).equals(session.getStatus())) {
-                        session.setStatus(1);
-                    }
-                    session.setLastTime(now);
-                    chatSessionService.updateById(session);
-                }
 
-                // 4) 构建并保存系统消息（关联到会话）
                 ChatMessage message = new ChatMessage();
-                message.setChatId(session.getChatId());
+                message.setChatId(chatId);
                 message.setSendId("system");
                 message.setReceiveId(targetUserId);
                 message.setMsgType(0);
@@ -315,7 +298,7 @@ public class TFeedbackServiceImpl extends ServiceImpl<TFeedbackMapper, TFeedback
 
                 // 5) 更新会话的 lastMsg/lastTime（把系统消息作为最后消息）
                 ChatSession updateSession = new ChatSession();
-                updateSession.setChatId(session.getChatId());
+                updateSession.setChatId(chatId);
                 updateSession.setLastMsg(message.getMsgContent());
                 updateSession.setLastTime(now);
                 chatSessionService.updateById(updateSession);

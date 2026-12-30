@@ -24,12 +24,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
 import java.math.BigDecimal;
 import java.util.*;
 import java.util.stream.Collectors;
 
 import static com.bit.scmu_taotao.util.common.KeyDescription.DEFAULT_AVATAR;
+import static com.bit.scmu_taotao.util.common.KeyDescription.GOODS_STATUS_TRADING;
 
 /**
  * @author 35314
@@ -58,6 +60,8 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
     @Autowired
     private TTradeServiceImpl tradeService;
     @Autowired
+    private TradeService tradeWorkflow;
+    @Autowired
     private TEvaluateService evaluateService;
     @Autowired
     private TEvaluateImageServiceImpl evaluateImageService;
@@ -69,10 +73,10 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
     private String webVpnUrl;
 
     private static final Map<String, Integer> STATUS_STR_TO_INT = Map.of(
-            "online", 0, "sold", 1, "offline", 2, "audit", 3
+            "online", 0, "sold", 1, "offline", 2, "audit", 3, "trading", GOODS_STATUS_TRADING
     );
     private static final Map<Integer, String> STATUS_INT_TO_STR = Map.of(
-            0, "online", 1, "sold", 2, "offline", 3, "audit"
+            0, "online", 1, "sold", 2, "offline", 3, "audit", GOODS_STATUS_TRADING, "trading"
     );
 
     @Override
@@ -294,10 +298,7 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
                     .collect(Collectors.toMap(TGoods::getGoodsId, g -> g));
 
             // 5. 批量查询图片 (转换成 Map)
-            Map<Long, String> imageMap = new HashMap<>();
-            for (Long gid : goodsIds) {
-                imageMap.put(gid, getGoodsMainImage(gid));
-            }
+            Map<Long, String> imageMap = mainImages(goodsIds);
             // 6. 批量查询发布者 (转换成 Map)
             List<String> publisherIds = goodsList.stream()
                     .map(TGoods::getUserId).distinct().collect(Collectors.toList());
@@ -351,6 +352,13 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             String userId = UserContext.getUserId();
             log.info("获取出售的商品列表：userId={}, page={}, size={}, goodsStatus={}", userId, page, size, goodsStatus);
 
+            if (goodsStatusInt == 1 || goodsStatusInt == GOODS_STATUS_TRADING) {
+                TradeStatus state = goodsStatusInt == 1 ? TradeStatus.COMPLETED : TradeStatus.TRADING;
+                Page<TTrade> sales = tradeService.page(new Page<>(page, size), sellerTrades(userId, state));
+                return Result.ok("请求成功", Map.of("total", sales.getTotal(), "pages", sales.getPages(),
+                        "list", tradeRows(sales.getRecords(), false)));
+            }
+
             // 当前用户即商品发布者，查询真实姓名
             TUser currentUser = this.getById(userId);
             String currentUserName = currentUser != null && currentUser.getUserName() != null ? currentUser.getUserName() : "未知";
@@ -367,11 +375,10 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             Page<TGoods> resultPage = goodsService.page(goodsPage, queryWrapper);
             List<TGoods> goodsList = resultPage.getRecords();
 
-            // 组装结果
+            Map<Long, String> imageMap = mainImages(goodsList.stream().map(TGoods::getGoodsId).toList());
             List<Map<String, Object>> list = new ArrayList<>();
             for (TGoods goods : goodsList) {
-                // 获取商品主图
-                String mainImg = getGoodsMainImage(goods.getGoodsId());
+                String mainImg = imageMap.get(goods.getGoodsId());
                 Map<String, Object> item = GoodsListItemAssembler.buildGoodsRow(
                         goods.getGoodsId(), goods.getGoodsName(),
                         goods.getGoodsNote() != null ? goods.getGoodsNote() : "",
@@ -402,18 +409,69 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
         }
     }
 
-    /**
-     * 获取商品主图
-     */
-    private String getGoodsMainImage(Long goodsId) {
-        try {
-            return goodsImageService.getMainImageUrl(goodsId);
-        } catch (Exception e) {
-            log.error("获取商品图片失败：goodsId={}, error={}", goodsId, e.getMessage());
-            return null;
-        }
+    /** 求购成交时发布者是买家，已售和交易中的归属按实际卖家查询。 */
+    private LambdaQueryWrapper<TTrade> sellerTrades(String userId, TradeStatus state) {
+        return new LambdaQueryWrapper<TTrade>().eq(TTrade::getSellerId, userId)
+                .eq(TTrade::getIsDelete, 0).eq(TTrade::getTradeStatus, state)
+                .orderByDesc(TTrade::getTradeTime).orderByDesc(TTrade::getTradeId);
     }
 
+    /** 已购和已售共用交易快照，仅缺失快照的历史记录回查原帖。 */
+    private List<Map<String, Object>> tradeRows(List<TTrade> trades, boolean bought) {
+        if (trades.isEmpty()) {
+            return List.of();
+        }
+        List<Long> postIds = trades.stream()
+                .filter(t -> !bought || t.getGoodsNameSnapshot() == null || t.getTradePrice() == null)
+                .map(TTrade::getGoodsId).distinct().toList();
+        Map<Long, TGoods> posts = postIds.isEmpty() ? Map.of() : goodsService.listByIds(postIds)
+                .stream().collect(Collectors.toMap(TGoods::getGoodsId, g -> g));
+        Map<Long, String> missingImages = mainImages(trades.stream().filter(t -> t.getGoodsImageSnapshot() == null)
+                .map(TTrade::getGoodsId).distinct().toList());
+        Map<String, String> names = new HashMap<>();
+        List<String> users = trades.stream().map(t -> bought ? t.getSellerId() : t.publisherId()).distinct().toList();
+        for (TUser user : listByIds(users)) {
+            names.put(user.getUserId(), user.getUserName());
+        }
+        Set<Long> evaluated = bought ? evaluateService.list(new LambdaQueryWrapper<TEvaluate>()
+                .select(TEvaluate::getTradeId).eq(TEvaluate::getIsDelete, 0)
+                .in(TEvaluate::getTradeId, trades.stream().map(TTrade::getTradeId).toList()))
+                .stream().map(TEvaluate::getTradeId).collect(Collectors.toSet()) : Set.of();
+
+        return trades.stream().map(trade -> {
+            Long id = trade.getGoodsId();
+            TGoods post = posts.get(id);
+            boolean usePost = trade.getGoodsNameSnapshot() == null && post != null;
+            Map<String, Object> row = new HashMap<>();
+            row.put("id", id);
+            row.put("type", trade.type());
+            row.put("name", usePost ? post.getGoodsName() : trade.getGoodsNameSnapshot());
+            row.put("remark", Objects.toString(usePost ? post.getGoodsNote() : trade.getGoodsNoteSnapshot(), ""));
+            row.put("price", trade.getTradePrice() == null && post != null ? post.getPrice() : trade.getTradePrice());
+            row.put("imgUrl", Objects.toString(trade.getGoodsImageSnapshot(), missingImages.getOrDefault(id, "")));
+            if (bought) {
+                row.put("tradeTime", trade.getTradeTime() == null ? "" : trade.getTradeTime());
+                row.put("sellerId", trade.getSellerId());
+                row.put("sellerName", names.getOrDefault(trade.getSellerId(), "未知"));
+                row.put("isEvaluated", evaluated.contains(trade.getTradeId()));
+            } else {
+                row.put("publishTime", post == null ? null : post.getCreateTime());
+                row.put("publisherId", trade.publisherId());
+                row.put("publisherName", names.getOrDefault(trade.publisherId(), "未知"));
+                row.put("goodsStatus", trade.getTradeStatus() == TradeStatus.COMPLETED ? "sold" : "trading");
+            }
+            return row;
+        }).toList();
+    }
+
+    private Map<Long, String> mainImages(List<Long> goodsIds) {
+        try {
+            return goodsImageService.getMainImageUrls(goodsIds);
+        } catch (Exception e) {
+            log.error("批量获取商品图片失败，商品数: {}", goodsIds.size(), e);
+            return Map.of();
+        }
+    }
 
     @Override
     public Result getBoughtGoods(Integer page, Integer size) {
@@ -426,91 +484,13 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             LambdaQueryWrapper<TTrade> tradeQuery = new LambdaQueryWrapper<>();
             tradeQuery.eq(TTrade::getBuyerId, userId)
                     .eq(TTrade::getIsDelete, 0)
+                    .eq(TTrade::getTradeStatus, TradeStatus.COMPLETED)
                     .orderByDesc(TTrade::getTradeTime);
 
             Page<TTrade> tradePage = new Page<>(page, size);
             Page<TTrade> resultPage = tradeService.page(tradePage, tradeQuery);
-            List<TTrade> tradeList = resultPage.getRecords();
+            List<Map<String, Object>> list = tradeRows(resultPage.getRecords(), true);
 
-            if (tradeList.isEmpty()) {
-                return Result.ok("查询成功", Map.of("total", 0, "pages", 0, "list", List.of()));
-            }
-
-            // 3. 批量提取商品ID和交易ID
-            List<Long> goodsIds = tradeList.stream().map(TTrade::getGoodsId).collect(Collectors.toList());
-            List<Long> tradeIds = tradeList.stream().map(TTrade::getTradeId).collect(Collectors.toList());
-
-            // 4. 批量查询商品信息
-            List<TGoods> goodsList = goodsService.list(new LambdaQueryWrapper<TGoods>()
-                    .in(TGoods::getGoodsId, goodsIds)
-                    .eq(TGoods::getIsDelete, 0));
-            Map<Long, TGoods> goodsMap = goodsList.stream()
-                    .collect(Collectors.toMap(TGoods::getGoodsId, g -> g));
-
-            // 5. 批量查询商品主图
-            Map<Long, String> imageMap = new HashMap<>();
-            for (Long goodsId : goodsIds) {
-                imageMap.put(goodsId, getGoodsMainImage(goodsId));
-            }
-
-            // 6. 批量查询卖家信息
-            List<String> sellerIds = tradeList.stream().map(TTrade::getSellerId).distinct().collect(Collectors.toList());
-            Map<String, TUser> sellerMap = new HashMap<>();
-            if (!sellerIds.isEmpty()) {
-                sellerMap = this.listByIds(sellerIds).stream()
-                        .collect(Collectors.toMap(TUser::getUserId, u -> u));
-            }
-
-            // 7. 批量查询评价状态（检查是否已评价）
-            Map<Long, Boolean> evaluatedMap = new HashMap<>();
-            if (!tradeIds.isEmpty()) {
-                List<TEvaluate> evaluateList = evaluateService.list(new LambdaQueryWrapper<TEvaluate>()
-                        .in(TEvaluate::getTradeId, tradeIds)
-                        .eq(TEvaluate::getIsDelete, 0));
-                // 将已评价的交易ID存入Set
-                Set<Long> evaluatedTradeIds = evaluateList.stream()
-                        .map(TEvaluate::getTradeId)
-                        .collect(Collectors.toSet());
-                // 构建交易ID到评价状态的映射
-                for (TTrade trade : tradeList) {
-                    evaluatedMap.put(trade.getTradeId(), evaluatedTradeIds.contains(trade.getTradeId()));
-                }
-            }
-
-            // 8. 组装结果
-            List<Map<String, Object>> list = new ArrayList<>();
-            for (TTrade trade : tradeList) {
-                TGoods goods = goodsMap.get(trade.getGoodsId());
-                if (goods == null) continue; // 商品可能被删除
-
-                Map<String, Object> item = new HashMap<>();
-                item.put("id", goods.getGoodsId());
-                item.put("name", goods.getGoodsName());
-                item.put("remark", goods.getGoodsNote() != null ? goods.getGoodsNote() : "");
-                item.put("price", trade.getTradePrice() != null ? trade.getTradePrice() : goods.getPrice());
-
-                // 商品主图
-                item.put("imgUrl", imageMap.getOrDefault(goods.getGoodsId(), ""));
-
-                // 交易完成时间
-                if (trade.getTradeTime() != null) {
-                    item.put("tradeTime", trade.getTradeTime());
-                } else {
-                    item.put("tradeTime", "");
-                }
-
-                // 卖家信息
-                TUser seller = sellerMap.get(trade.getSellerId());
-                item.put("sellerId", trade.getSellerId());
-                item.put("sellerName", seller != null ? seller.getUserName() : "未知");
-
-                // 是否已评价
-                item.put("isEvaluated", evaluatedMap.getOrDefault(trade.getTradeId(), false));
-
-                list.add(item);
-            }
-
-            // 9. 构建返回数据
             Map<String, Object> data = new HashMap<>();
             data.put("total", resultPage.getTotal());
             data.put("pages", resultPage.getPages());
@@ -532,8 +512,8 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
                 return Result.fail("参数错误：status不能为空");
             }
             Integer goodsStatusInt = STATUS_STR_TO_INT.get(status);
-            if (goodsStatusInt == null || (goodsStatusInt != 0 && goodsStatusInt != 2)) {
-                return Result.fail("参数错误：status只能为online或offline");
+            if (goodsStatusInt == null || goodsStatusInt == 3) {
+                return Result.fail("参数错误：status只能为online、offline、trading或sold");
             }
 
             // 获取当前登录用户 ID
@@ -565,12 +545,7 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             Page<TGoods> resultPage = goodsService.page(goodsPage, queryWrapper);
             List<TGoods> goodsList = resultPage.getRecords();
 
-            // 批量查询商品主图
-            List<Long> goodsIds = goodsList.stream().map(TGoods::getGoodsId).collect(Collectors.toList());
-            Map<Long, String> imageMap = new HashMap<>();
-            for (Long goodsId : goodsIds) {
-                imageMap.put(goodsId, getGoodsMainImage(goodsId));
-            }
+            Map<Long, String> imageMap = mainImages(goodsList.stream().map(TGoods::getGoodsId).toList());
 
             // 组装结果
             List<Map<String, Object>> list = new ArrayList<>();
@@ -619,7 +594,8 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             log.info("开始编辑商品，goodsId: {}, 请求参数: {}", goodsId, request);
 
             // 1. 验证商品是否存在
-            TGoods goods = goodsService.getById(goodsId);
+            TGoods goods = goodsService.getOne(new LambdaQueryWrapper<TGoods>()
+                    .eq(TGoods::getGoodsId, goodsId).last("FOR UPDATE"));
             if (goods == null) {
                 log.warn("商品不存在，goodsId: {}", goodsId);
                 return Result.fail("商品不存在");
@@ -635,6 +611,9 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             if (!currentUserId.equals(goods.getUserId())) {
                 log.warn("用户无权限编辑该商品，当前用户: {}, 商品所有者: {}", currentUserId, goods.getUserId());
                 return Result.fail("无权限编辑该商品");
+            }
+            if (Integer.valueOf(GOODS_STATUS_TRADING).equals(goods.getGoodsStatus())) {
+                return Result.fail(409, "商品交易中，请先取消交易");
             }
 
             // 3. 验证商品状态是否允许编辑（已售出或已下架的商品不允许编辑）
@@ -657,6 +636,7 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
 
             // 转换商品类型：sell->1, buy->2
             Integer goodsType = "sell".equals(request.getType()) ? 1 : 2;
+            boolean typeChanged = !goodsType.equals(goods.getGoodsType());
             goods.setGoodsType(goodsType);
 
             goods.setIsAudited(0);
@@ -666,6 +646,10 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             if (!updateResult) {
                 log.error("更新商品信息失败，goodsId: {}", goodsId);
                 return Result.fail("更新商品信息失败");
+            }
+
+            if (typeChanged) {
+                tradeWorkflow.closeUnavailableGoods(goodsId);
             }
 
             // 5. 处理商品图片
@@ -693,6 +677,7 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             return Result.ok("编辑成功", null);
 
         } catch (Exception e) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             log.error("编辑商品异常，goodsId: {}", goodsId, e);
             return Result.fail("编辑失败，系统异常");
         }
@@ -708,7 +693,8 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             log.info("开始下架商品，goodsId: {}", goodsId);
 
             // 1. 验证商品是否存在
-            TGoods goods = goodsService.getById(goodsId);
+            TGoods goods = goodsService.getOne(new LambdaQueryWrapper<TGoods>()
+                    .eq(TGoods::getGoodsId, goodsId).last("FOR UPDATE"));
             if (goods == null) {
                 log.warn("商品不存在，goodsId: {}", goodsId);
                 return Result.fail("商品不存在");
@@ -724,6 +710,9 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             if (!currentUserId.equals(goods.getUserId())) {
                 log.warn("用户无权限下架该商品，当前用户: {}, 商品所有者: {}", currentUserId, goods.getUserId());
                 return Result.fail("无权限下架该商品");
+            }
+            if (Integer.valueOf(GOODS_STATUS_TRADING).equals(goods.getGoodsStatus())) {
+                return Result.fail(409, "商品交易中，请先取消交易");
             }
 
             // 3. 验证商品状态是否允许下架
@@ -749,10 +738,12 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
                 return Result.fail("下架失败");
             }
 
+            tradeWorkflow.closeUnavailableGoods(goodsId);
             log.info("商品下架成功，goodsId: {}", goodsId);
             return Result.ok("下架成功", null);
 
         } catch (Exception e) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             log.error("下架商品异常，goodsId: {}", goodsId, e);
             return Result.fail("下架失败，系统异常");
         }
@@ -768,7 +759,8 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             log.info("开始删除商品，goodsId: {}", goodsId);
 
             // 1. 验证商品是否存在
-            TGoods goods = goodsService.getById(goodsId);
+            TGoods goods = goodsService.getOne(new LambdaQueryWrapper<TGoods>()
+                    .eq(TGoods::getGoodsId, goodsId).last("FOR UPDATE"));
             if (goods == null) {
                 log.warn("商品不存在，goodsId: {}", goodsId);
                 return Result.fail("商品不存在");
@@ -784,6 +776,9 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             if (!currentUserId.equals(goods.getUserId())) {
                 log.warn("用户无权限删除该商品，当前用户: {}, 商品所有者: {}", currentUserId, goods.getUserId());
                 return Result.fail("无权限删除该商品");
+            }
+            if (Integer.valueOf(GOODS_STATUS_TRADING).equals(goods.getGoodsStatus())) {
+                return Result.fail(409, "商品交易中，请先取消交易");
             }
 
             // 3. 验证商品状态是否允许删除
@@ -804,6 +799,7 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
                 return Result.fail("删除失败");
             }
 
+            tradeWorkflow.closeUnavailableGoods(goodsId);
             // 5. 删除商品相关的图片记录
             LambdaQueryWrapper<TGoodsImage> imageWrapper = new LambdaQueryWrapper<>();
             imageWrapper.eq(TGoodsImage::getGoodsId, goodsId);
@@ -813,6 +809,7 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             return Result.ok("删除成功", null);
 
         } catch (Exception e) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             log.error("删除商品异常，goodsId: {}", goodsId, e);
             return Result.fail("删除失败，系统异常");
         }
@@ -842,53 +839,18 @@ public class TUserServiceImpl extends ServiceImpl<TUserMapper, TUser>
             userInfo.put("creditScore", targetUser.getCreditScore() != null ? targetUser.getCreditScore() : 100);
             userInfo.put("creditStar", targetUser.getCreditStar() != null ? targetUser.getCreditStar() : new BigDecimal("5.0"));
 
-            // 3. 查询用户的商品（分类）
-            LambdaQueryWrapper<TGoods> goodsWrapper = new LambdaQueryWrapper<>();
-            goodsWrapper.eq(TGoods::getUserId, userId)
-                    .eq(TGoods::getIsDelete, 0)
-                    .orderByDesc(TGoods::getCreateTime);
-            List<TGoods> allGoods = goodsService.list(goodsWrapper);
-
-            // 3.1 分离出售商品和预购商品
-            List<TGoods> sellGoods = new ArrayList<>();
-            List<TGoods> buyGoods = new ArrayList<>();
-            for (TGoods goods : allGoods) {
-                if (goods.getGoodsType() != null && goods.getGoodsType() == 1) {
-                    sellGoods.add(goods);
-                } else if (goods.getGoodsType() != null && goods.getGoodsType() == 2) {
-                    buyGoods.add(goods);
-                }
-            }
-
-            // 3.2 按状态分类出售商品
-            List<TGoods> sellOnline = new ArrayList<>();
-            List<TGoods> sellSold = new ArrayList<>();
-            for (TGoods goods : sellGoods) {
-                if (goods.getGoodsStatus() != null && goods.getGoodsStatus() == 0) { // online
-                    sellOnline.add(goods);
-                } else if (goods.getGoodsStatus() != null && goods.getGoodsStatus() == 1) { // sold
-                    sellSold.add(goods);
-                }
-            }
-
-            // 3.3 过滤预购在线商品
-            List<TGoods> buyOnline = buyGoods.stream()
-                    .filter(g -> g.getGoodsStatus() != null && g.getGoodsStatus() == 0)
-                    .collect(Collectors.toList());
-
-            // 4. 批量查询商品图片
-            List<Long> allGoodsIds = allGoods.stream().map(TGoods::getGoodsId).toList();
-            Map<Long, String> imageMap = new HashMap<>();
-            if (!allGoodsIds.isEmpty()) {
-                // TODO N+1问题：这里循环调用getGoodsMainImage方法，实际会导致N+1查询。后续可以优化为一次查询所有图片，存入Map中再取用，提示性能。
-                for (Long goodsId : allGoodsIds) {
-                    imageMap.put(goodsId, getGoodsMainImage(goodsId));
-                }
-            }
+            // 主页已售记录由交易快照提供，原帖只查在线出售和求购。
+            List<TGoods> online = goodsService.list(new LambdaQueryWrapper<TGoods>()
+                    .eq(TGoods::getUserId, userId).eq(TGoods::getIsDelete, 0)
+                    .eq(TGoods::getGoodsStatus, 0).in(TGoods::getGoodsType, 1, 2)
+                    .orderByDesc(TGoods::getCreateTime));
+            List<TGoods> sellOnline = online.stream().filter(g -> g.getGoodsType() == 1).toList();
+            List<TGoods> buyOnline = online.stream().filter(g -> g.getGoodsType() == 2).toList();
+            Map<Long, String> imageMap = mainImages(online.stream().map(TGoods::getGoodsId).toList());
 
             // 5. 组装商品数据
             List<Map<String, Object>> sellOnlineList = buildGoodsList(sellOnline, imageMap);
-            List<Map<String, Object>> sellSoldList = buildGoodsList(sellSold, imageMap);
+            List<Map<String, Object>> sellSoldList = tradeRows(tradeService.list(sellerTrades(userId, TradeStatus.COMPLETED)), false);
             List<Map<String, Object>> buyOnlineList = buildGoodsList(buyOnline, imageMap);
 
             // 6. 查询用户的评价（被评价）
